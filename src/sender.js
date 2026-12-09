@@ -1,0 +1,190 @@
+// Emissor WebRTC do ShareVision. Não sabe nada de Electron: recebe uma função pra mandar
+// mensagens de sinalização e chama handle() com o que a TV responder.
+// (O teste automático usa este mesmo arquivo num Chrome comum.)
+
+const QUALIDADES = {
+  fluido: { nome: 'Fluido', desc: '1080p a 60 fps. Vídeos e jogos.', w: 1920, h: 1080, fps: 60, br: 16e6, hint: 'motion' },
+  nitido: { nome: 'Nítido', desc: 'Até 1440p a 30 fps. Texto e código lisinhos.', w: 2560, h: 1440, fps: 30, br: 14e6, hint: 'detail' },
+  leve: { nome: 'Leve', desc: '720p a 30 fps. Wi-Fi fraco ou 2.4 GHz.', w: 1280, h: 720, fps: 30, br: 4e6, hint: 'motion' },
+  maximo: { nome: 'Máximo', desc: 'Resolução da TV (até 4K) a 60 fps. Pede rede boa.', w: 3840, h: 2160, fps: 60, br: 35e6, hint: 'motion' },
+};
+
+function mexerFmtp(sdp, codecRe, extra) {
+  // Acrescenta parâmetros na linha a=fmtp de cada codec que casa com codecRe (cria a linha se não existir).
+  const lines = sdp.split('\r\n');
+  const pts = [];
+  for (const l of lines) { const m = l.match(/^a=rtpmap:(\d+) ([^/]+)\//); if (m && codecRe.test(m[2])) pts.push(m[1]); }
+  for (const pt of pts) {
+    const i = lines.findIndex(l => l.startsWith('a=fmtp:' + pt + ' '));
+    if (i >= 0) {
+      const have = new Set(lines[i].slice(lines[i].indexOf(' ') + 1).split(';').map(s => s.split('=')[0].trim()));
+      const add = Object.entries(extra).filter(([k]) => !have.has(k)).map(([k, v]) => k + '=' + v);
+      if (add.length) lines[i] += ';' + add.join(';');
+    } else {
+      const j = lines.findIndex(l => l.startsWith('a=rtpmap:' + pt + ' '));
+      lines.splice(j + 1, 0, 'a=fmtp:' + pt + ' ' + Object.entries(extra).map(([k, v]) => k + '=' + v).join(';'));
+    }
+  }
+  return lines.join('\r\n');
+}
+
+function preferirCodec(tr, codec) {
+  if (!tr.setCodecPreferences || !window.RTCRtpSender || !RTCRtpSender.getCapabilities) return;
+  const caps = RTCRtpSender.getCapabilities('video');
+  if (!caps) return;
+  const alvo = { h264: 'video/H264', vp8: 'video/VP8', vp9: 'video/VP9', av1: 'video/AV1' }[codec === 'auto' ? 'h264' : codec] || 'video/H264';
+  const nota = c => {
+    if (c.mimeType !== alvo) return 99;
+    const f = c.sdpFmtpLine || '';
+    if (alvo !== 'video/H264') return 0;
+    // Baseline com packetization-mode=1 é o caminho mais testado do encoder por hardware.
+    return (f.includes('packetization-mode=1') ? 0 : 2) + (f.includes('42e01f') ? 0 : 1);
+  };
+  const ordenado = [...caps.codecs].sort((a, b) => nota(a) - nota(b));
+  try { tr.setCodecPreferences(ordenado); } catch (e) { console.warn('codec', e); }
+}
+
+class Sender {
+  constructor({ send, onState, onStats, log }) {
+    this.send = send; this.onState = onState || (() => { }); this.onStats = onStats || (() => { });
+    this.log = log || (() => { });
+    this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.tvStats = null; this.prev = null; this.timer = null;
+  }
+
+  async start(stream, quality, codec, tvSize) {
+    this.stopPeer();
+    this.stream = stream;
+    this.q = { ...(QUALIDADES[quality] || QUALIDADES.fluido) };
+    if (tvSize && tvSize.w && tvSize.h) { this.q.w = Math.min(this.q.w, Math.max(tvSize.w, tvSize.h)); this.q.h = Math.min(this.q.h, Math.min(tvSize.w, tvSize.h)); }
+    const v = stream.getVideoTracks()[0];
+    const a = stream.getAudioTracks()[0];
+    if (v) {
+      v.contentHint = this.q.hint;
+      try { await v.applyConstraints({ width: { max: this.q.w }, height: { max: this.q.h }, frameRate: { max: this.q.fps } }); } catch (e) { this.log('Não deu pra ajustar a captura: ' + e.message); }
+    }
+    const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'ice', c: e.candidate.toJSON() }); };
+    pc.onconnectionstatechange = () => {
+      if (pc !== this.pc) return;
+      this.onState(pc.connectionState);
+      if (pc.connectionState === 'connected') this.ajustarEnvio();
+    };
+    if (v) {
+      const tr = pc.addTransceiver(v, { direction: 'sendonly', streams: [stream] });
+      preferirCodec(tr, codec || 'auto');
+    }
+    if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [stream] });
+    // Canal pra medir o tempo de ida e volta e, na v0.2, receber o controle remoto.
+    this.dc = pc.createDataChannel('sv', { ordered: false, maxRetransmits: 0 });
+    this.dc.onmessage = e => this.onData(e.data);
+    const offer = await pc.createOffer();
+    offer.sdp = mexerFmtp(offer.sdp, /^opus$/i, { 'sprop-stereo': 1, stereo: 1, maxaveragebitrate: 256000, usedtx: 0 });
+    await pc.setLocalDescription(offer);
+    this.send({ t: 'offer', sdp: pc.localDescription.sdp, q: { w: this.q.w, h: this.q.h, fps: this.q.fps } });
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.medir(), 1000);
+  }
+
+  async handle(m) {
+    const pc = this.pc;
+    if (!pc) return;
+    if (m.t === 'answer') {
+      let sdp = mexerFmtp(m.sdp, /^opus$/i, { stereo: 1, 'sprop-stereo': 1, maxaveragebitrate: 256000 });
+      // Começa já com bitrate alto em vez de subir devagarinho a partir de 300 kbps.
+      const kb = Math.round(this.q.br / 1000);
+      sdp = mexerFmtp(sdp, /^(H264|VP8|VP9|AV1)$/i, { 'x-google-start-bitrate': Math.round(kb * 0.6), 'x-google-min-bitrate': 1000, 'x-google-max-bitrate': kb });
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+    } else if (m.t === 'ice' && m.c) {
+      try { await pc.addIceCandidate(m.c); } catch (e) { this.log('ICE: ' + e.message); }
+    } else if (m.t === 'stats') {
+      this.tvStats = { ...m, at: Date.now() };
+    }
+  }
+
+  onData(d) {
+    let m; try { m = JSON.parse(d); } catch { return; }
+    if (m.t === 'ping') { try { this.dc.send(JSON.stringify({ t: 'pong', id: m.id })); } catch { } }
+  }
+
+  async ajustarEnvio() {
+    for (const s of this.pc.getSenders()) {
+      if (!s.track) continue;
+      const p = s.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      if (s.track.kind === 'video') {
+        p.encodings[0].maxBitrate = this.q.br;
+        p.encodings[0].maxFramerate = this.q.fps;
+        p.encodings[0].networkPriority = 'high';
+        p.encodings[0].priority = 'high';
+        p.degradationPreference = this.q.hint === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+      } else {
+        p.encodings[0].maxBitrate = 256000;
+        p.encodings[0].networkPriority = 'high';
+      }
+      try { await s.setParameters(p); } catch (e) {
+        // Alguns Chromes recusam degradationPreference: tenta de novo sem ele.
+        delete p.degradationPreference;
+        try { await s.setParameters(p); } catch (e2) { this.log('Ajuste de envio: ' + e2.message); }
+      }
+    }
+  }
+
+  async medir() {
+    const pc = this.pc;
+    if (!pc) return;
+    let r; try { r = await pc.getStats(); } catch { return; }
+    const out = { t: Date.now() };
+    const codecs = {};
+    r.forEach(s => { if (s.type === 'codec') codecs[s.id] = s.mimeType.split('/')[1] + (s.sdpFmtpLine && s.sdpFmtpLine.includes('640c') ? ' High' : ''); });
+    r.forEach(s => {
+      if (s.type === 'outbound-rtp' && s.kind === 'video') {
+        out.bytes = s.bytesSent; out.fps = s.framesPerSecond || 0; out.w = s.frameWidth; out.h = s.frameHeight;
+        out.encoder = s.encoderImplementation; out.hw = s.powerEfficientEncoder; out.limit = s.qualityLimitationReason;
+        out.codec = codecs[s.codecId];
+        if (s.framesEncoded) out.encMs = (s.totalEncodeTime / s.framesEncoded) * 1000;
+      }
+      if (s.type === 'outbound-rtp' && s.kind === 'audio') out.audioBytes = s.bytesSent;
+      if (s.type === 'candidate-pair' && (s.nominated || s.selected) && s.state === 'succeeded') {
+        out.rtt = (s.currentRoundTripTime || 0) * 1000; out.avail = s.availableOutgoingBitrate;
+      }
+    });
+    if (this.prev && out.bytes != null) out.mbps = ((out.bytes - this.prev.bytes) * 8) / ((out.t - this.prev.t) / 1000) / 1e6;
+    this.prev = out;
+    const tv = this.tvStats && Date.now() - this.tvStats.at < 4000 ? this.tvStats : null;
+    if (tv) {
+      out.tv = tv;
+      // Estimativa da tela do PC até a tela da TV: captura + codificação + rede + espera + decodificação + exibição.
+      const frame = 1000 / Math.max(15, out.fps || this.q.fps);
+      out.latency = frame + (out.encMs || 8) + (out.rtt || 0) / 2 + (tv.jb || 0) + (tv.dec || 5) + 16;
+    }
+    this.onStats(out);
+  }
+
+  // Trocar a tela/janela sem renegociar.
+  async replace(stream) {
+    if (!this.pc) return;
+    const v = stream.getVideoTracks()[0];
+    if (v) {
+      v.contentHint = this.q.hint;
+      try { await v.applyConstraints({ width: { max: this.q.w }, height: { max: this.q.h }, frameRate: { max: this.q.fps } }); } catch { }
+    }
+    for (const s of this.pc.getSenders()) {
+      if (s.track && s.track.kind === 'video' && v) await s.replaceTrack(v);
+    }
+    this.stream = stream;
+  }
+
+  stopPeer() {
+    clearInterval(this.timer); this.timer = null;
+    if (this.pc) { try { this.pc.close(); } catch { } }
+    this.pc = null; this.prev = null; this.tvStats = null;
+  }
+
+  stop() {
+    this.stopPeer();
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    this.stream = null;
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { Sender, QUALIDADES, mexerFmtp };

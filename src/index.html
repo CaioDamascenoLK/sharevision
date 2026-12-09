@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
+  <title>ShareVision</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="icon256.png" alt=""><span>Share<b>Vision</b></span></div>
+    <div id="status" class="pill"><i></i><span>Procurando TVs…</span></div>
+    <div class="grow"></div>
+    <div id="update" class="update hidden"></div>
+  </header>
+
+  <main>
+    <section class="col-tvs">
+      <div class="card">
+        <div class="card-head"><h2>TVs na rede</h2><button id="refreshTvs" class="ghost small" title="Procurar de novo">↻</button></div>
+        <div id="tvs" class="tvs"></div>
+        <div id="noTv" class="empty">
+          <div class="radar"><span></span><span></span><span></span></div>
+          <p>Abra o <b>ShareVision</b> na TV. Ela aparece aqui sozinha.</p>
+          <p class="hint">TV e PC precisam estar na mesma rede.</p>
+        </div>
+        <details class="manual">
+          <summary>Não apareceu? Adicionar pelo IP</summary>
+          <div class="row"><input id="manualIp" placeholder="ex: 192.168.0.42" spellcheck="false"><button id="addIp">Adicionar</button></div>
+          <p class="hint">O IP aparece na tela do ShareVision na TV.</p>
+          <div id="manualList" class="chips"></div>
+        </details>
+      </div>
+
+      <div class="card" id="liveCard">
+        <div class="card-head"><h2>Na TV agora</h2><button id="stop" class="danger small hidden">Parar</button></div>
+        <div class="preview"><video id="preview" muted playsinline></video><div id="previewOff">Nada sendo transmitido.</div></div>
+        <div class="stats" id="stats"></div>
+      </div>
+    </section>
+
+    <section class="col-src">
+      <div class="card">
+        <div class="card-head"><h2>O que mostrar</h2><button id="refreshSrc" class="ghost small" title="Atualizar">↻</button></div>
+        <div class="src-tabs">
+          <button data-tab="screen" class="on">Telas</button>
+          <button data-tab="window">Janelas</button>
+        </div>
+        <div id="sources" class="sources"></div>
+      </div>
+
+      <div class="card">
+        <h2>Qualidade</h2>
+        <div id="quality" class="seg"></div>
+        <p id="qualityDesc" class="hint"></p>
+
+        <h2 class="mt">Som</h2>
+        <div id="audio" class="seg">
+          <button data-v="tv">Só na TV</button>
+          <button data-v="both">No PC e na TV</button>
+          <button data-v="off">Sem som</button>
+        </div>
+        <p id="audioDesc" class="hint"></p>
+
+        <details class="adv">
+          <summary>Avançado</summary>
+          <label>Codec de vídeo
+            <select id="codec">
+              <option value="auto">Automático (H.264, decodificado pelo chip da TV)</option>
+              <option value="vp8">VP8</option>
+              <option value="vp9">VP9</option>
+              <option value="av1">AV1 (só TVs novas)</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="autoReconnect"> Reconectar sozinho se a TV cair</label>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer><span id="ver"></span> · <a href="#" id="repo">github.com/CaioDamascenoLK/sharevision</a></footer>
+
+  <script src="sender.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

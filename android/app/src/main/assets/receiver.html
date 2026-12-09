@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShareVision</title>
+<link rel="stylesheet" href="receiver.css">
+</head>
+<body>
+  <video id="v" autoplay playsinline disablepictureinpicture></video>
+
+  <div id="idle" class="screen">
+    <div class="glow"></div>
+    <img class="logo" src="logo.png" alt="">
+    <h1>Share<b>Vision</b></h1>
+    <p class="ready"><span class="dot"></span><span id="readyTxt">Pronta pra receber</span></p>
+    <div class="box">
+      <div><span class="k">Nome desta TV</span><span id="tvName" class="val">…</span></div>
+      <div><span class="k">IP</span><span id="tvIp" class="val">…</span></div>
+    </div>
+    <p class="how">No PC, abra o <b>ShareVision</b> e clique em <b>Transmitir</b> ao lado do nome desta TV.</p>
+    <div id="upd" class="upd hidden"></div>
+    <p class="ver" id="ver"></p>
+  </div>
+
+  <div id="overlay" class="overlay hidden"></div>
+  <div id="msg" class="msg hidden"></div>
+
+  <script src="receiver.js"></script>
+</body>
+</html>

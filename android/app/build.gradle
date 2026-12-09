@@ -1,0 +1,62 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+// Uma versão só pro projeto inteiro: a do package.json do app do PC.
+def pkg = new JsonSlurper().parse(rootProject.file('../package.json'))
+def ver = pkg.version as String
+def nums = ver.tokenize('.').collect { (it.replaceAll(/\D.*$/, '') ?: '0') as int }
+
+android {
+    namespace 'com.caio.sharevision'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.caio.sharevision'
+        minSdk 24
+        targetSdk 35
+        versionCode nums[0] * 10000 + nums[1] * 100 + nums[2]
+        versionName ver
+    }
+
+    signingConfigs {
+        release {
+            // Chave fixa: toda versão precisa ser assinada com a mesma, senão a TV recusa a atualização.
+            storeFile file(System.getenv('SV_KEYSTORE') ?: 'sharevision.jks')
+            storePassword System.getenv('SV_KEY_PASS') ?: 'sharevision'
+            keyAlias 'sharevision'
+            keyPassword System.getenv('SV_KEY_PASS') ?: 'sharevision'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            signingConfig signingConfigs.release
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

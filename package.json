@@ -1,0 +1,36 @@
+{
+  "name": "sharevision",
+  "productName": "ShareVision",
+  "version": "0.1.0",
+  "description": "Manda a tela e o som do PC pra uma TV Android pelo Wi-Fi.",
+  "author": "Caio Damasceno de Carvalho",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "lancar": "npm version patch --no-git-tag-version && git commit -am \"Nova versão\" && git push"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.caio.sharevision",
+    "productName": "ShareVision",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "src/**/*", "package.json"],
+    "win": {
+      "target": "nsis",
+      "icon": "src/icon256.png",
+      "artifactName": "ShareVision-Setup-${version}.${ext}"
+    },
+    "nsis": { "oneClick": true, "perMachine": false, "runAfterFinish": true },
+    "publish": [
+      { "provider": "github", "owner": "CaioDamascenoLK", "repo": "sharevision", "releaseType": "release" }
+    ]
+  },
+  "repository": { "type": "git", "url": "https://github.com/CaioDamascenoLK/sharevision.git" }
+}

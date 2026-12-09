@@ -1,0 +1,299 @@
+// Tela do ShareVision no PC.
+const $ = s => document.querySelector(s);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let cfg = {}, platform = 'win32';
+let tvs = [];
+let sources = [], srcTab = 'screen', selSrc = null;
+// cast = { tv, stream, sender, phase: 'conectando'|'ao-vivo'|'reconectando', userStop }
+let cast = null;
+let retryTimer = null;
+
+function toast(msg, ms = 3500) {
+  const t = el('div', 'toast', esc(msg));
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+// ---------- status ----------
+function setStatus() {
+  const s = $('#status');
+  s.className = 'pill';
+  let txt;
+  if (cast && cast.phase === 'ao-vivo') { s.classList.add('live'); txt = 'Transmitindo pra ' + cast.tv.name; }
+  else if (cast && cast.phase === 'reconectando') { s.classList.add('warn'); txt = 'Reconectando com ' + cast.tv.name + '…'; }
+  else if (cast) { s.classList.add('warn'); txt = 'Conectando com ' + cast.tv.name + '…'; }
+  else if (tvs.length) { s.classList.add('ok'); txt = tvs.length === 1 ? '1 TV encontrada' : tvs.length + ' TVs encontradas'; }
+  else txt = 'Procurando TVs…';
+  s.querySelector('span').textContent = txt;
+  $('#stop').classList.toggle('hidden', !cast);
+}
+
+// ---------- TVs ----------
+function renderTvs() {
+  const box = $('#tvs');
+  box.innerHTML = '';
+  $('#noTv').classList.toggle('hidden', tvs.length > 0);
+  for (const tv of tvs) {
+    const on = cast && cast.tv.id === tv.id;
+    const d = el('div', 'tv' + (on ? ' on' : ''));
+    const sub = [tv.ip, tv.w && tv.h ? Math.max(tv.w, tv.h) + '×' + Math.min(tv.w, tv.h) : null, 'app ' + tv.ver].filter(Boolean).join(' · ');
+    d.innerHTML = `<div class="ic"></div><div class="info"><div class="name">${esc(tv.name)}</div><div class="sub">${esc(sub)}${tv.busy && !on ? ' · ocupada' : ''}</div></div>`;
+    const b = el('button', on ? 'danger' : 'primary', on ? 'Parar' : 'Transmitir');
+    b.onclick = () => on ? stopCast(true) : castTo(tv);
+    d.appendChild(b);
+    box.appendChild(d);
+  }
+  const ml = $('#manualList');
+  ml.innerHTML = '';
+  for (const ip of cfg.manualIps || []) {
+    const c = el('span', 'chip', esc(ip));
+    const x = el('button', null, '×'); x.title = 'Esquecer';
+    x.onclick = async () => { await sv.forgetTv(ip); cfg.manualIps = cfg.manualIps.filter(i => i !== ip); renderTvs(); };
+    c.appendChild(x); ml.appendChild(c);
+  }
+  setStatus();
+}
+
+// ---------- fontes ----------
+async function loadSources() {
+  try { sources = await sv.sources(); } catch (e) { sources = []; }
+  if (!selSrc || !sources.some(s => s.id === selSrc)) selSrc = (sources.find(s => s.screen) || sources[0] || {}).id || null;
+  renderSources();
+}
+
+function renderSources() {
+  const box = $('#sources');
+  box.innerHTML = '';
+  const list = sources.filter(s => (srcTab === 'screen') === s.screen);
+  if (!list.length) box.appendChild(el('p', 'hint', srcTab === 'screen' ? 'Nenhuma tela encontrada.' : 'Nenhuma janela aberta.'));
+  list.forEach((s, i) => {
+    const b = el('button', 'src' + (s.id === selSrc ? ' on' : ''));
+    const nome = s.screen ? (list.length > 1 ? 'Tela ' + (i + 1) : 'Tela inteira') : s.name;
+    b.innerHTML = `<div class="th" style="background-image:url('${s.thumb || ''}')"></div><div class="nm">${s.icon ? `<img src="${s.icon}">` : ''}<span>${esc(nome)}</span></div>`;
+    b.title = s.name;
+    b.onclick = () => chooseSource(s.id);
+    box.appendChild(b);
+  });
+}
+
+async function chooseSource(id) {
+  if (id === selSrc) return;
+  selSrc = id;
+  renderSources();
+  if (cast && cast.sender && cast.phase !== 'conectando') {
+    // Troca o que está passando na TV sem derrubar a conexão.
+    try {
+      const novo = await capturar(false);
+      const velho = cast.stream;
+      await cast.sender.replace(novo);
+      velho.getVideoTracks().forEach(t => t.stop());
+      const audio = velho.getAudioTracks();
+      cast.stream = new MediaStream([...novo.getVideoTracks(), ...audio]);
+      cast.sender.stream = cast.stream;
+      vigiarFim(cast.stream);
+      $('#preview').srcObject = cast.stream;
+    } catch (e) { toast('Não deu pra trocar: ' + e.message); }
+  }
+}
+
+// ---------- captura ----------
+async function capturar(comSom = true) {
+  const audioMode = comSom && platform === 'win32' ? cfg.audio : 'off';
+  await sv.pick({ id: selSrc, audio: audioMode });
+  const q = QUALIDADES[cfg.quality] || QUALIDADES.fluido;
+  return navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: q.fps, max: q.fps } },
+    audio: audioMode !== 'off' ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } : false,
+  });
+}
+
+function vigiarFim(stream) {
+  const v = stream.getVideoTracks()[0];
+  if (v) v.onended = () => { if (cast && cast.stream === stream) { toast('A janela que estava passando fechou.'); stopCast(true); } };
+}
+
+// ---------- transmitir ----------
+async function castTo(tv) {
+  if (cast) await stopCast(true);
+  if (!selSrc) { toast('Escolha uma tela ou janela primeiro.'); return; }
+  cast = { tv, phase: 'conectando', userStop: false };
+  renderTvs();
+  try {
+    cast.stream = await capturar(true);
+    vigiarFim(cast.stream);
+    $('#preview').srcObject = cast.stream;
+    $('#preview').play().catch(() => { });
+    $('#previewOff').classList.add('hidden');
+    await conectar();
+  } catch (e) {
+    toast(e.message || String(e));
+    await stopCast(true);
+  }
+}
+
+async function conectar() {
+  const c = cast;
+  await sv.connect(c.tv.id);
+  if (cast !== c) return;
+  c.sender = c.sender || new Sender({
+    send: m => sv.sigSend(m),
+    onState: st => {
+      if (cast !== c) return;
+      if (st === 'connected') { c.phase = 'ao-vivo'; sv.casting({ on: true, label: c.tv.name }); renderTvs(); }
+      if (st === 'failed') { sv.sigClose(); perdeu(); }
+    },
+    onStats: renderStats,
+    log: m => console.log('[sender]', m),
+  });
+  const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
+  await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h });
+}
+
+function perdeu() {
+  if (!cast || cast.userStop) return;
+  if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
+  if (cast.sender) cast.sender.stopPeer();
+  cast.phase = 'reconectando';
+  renderTvs();
+  clearTimeout(retryTimer);
+  const tentar = async () => {
+    if (!cast || cast.phase !== 'reconectando') return;
+    const tv = tvs.find(t => t.id === cast.tv.id);
+    if (tv) {
+      cast.tv = tv;
+      try { await conectar(); return; } catch { }
+    }
+    retryTimer = setTimeout(tentar, 2500);
+  };
+  retryTimer = setTimeout(tentar, 1500);
+}
+
+async function stopCast(byUser) {
+  clearTimeout(retryTimer);
+  if (!cast) return;
+  const c = cast;
+  c.userStop = !!byUser;
+  cast = null;
+  if (c.sender) c.sender.stop(); else if (c.stream) c.stream.getTracks().forEach(t => t.stop());
+  sv.sigClose();
+  sv.casting({ on: false });
+  $('#preview').srcObject = null;
+  $('#previewOff').classList.remove('hidden');
+  $('#stats').innerHTML = '';
+  renderTvs();
+}
+
+// Quando muda qualidade ou codec no meio da transmissão, renegocia com o mesmo vídeo.
+async function reiniciarPeer() {
+  if (!cast || !cast.sender || cast.phase === 'conectando') return;
+  try { await conectar(); } catch (e) { toast(e.message); }
+}
+
+// ---------- estatísticas ----------
+function renderStats(s) {
+  if (!cast) return;
+  const box = $('#stats');
+  const tv = s.tv || {};
+  const item = (k, v, big) => `<div class="stat${big ? ' big' : ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  const lat = s.latency ? Math.round(s.latency) + ' <small>ms (estimado)</small>' : '<small>medindo…</small>';
+  const enc = s.encoder ? (s.hw ? 'placa de vídeo' : /openh264|libvpx|libaom|dav1d/i.test(s.encoder) ? 'processador' : s.encoder) : '…';
+  const limite = { cpu: 'processador no limite', bandwidth: 'rede no limite' }[s.limit];
+  box.innerHTML =
+    item('Atraso tela do PC → TV', lat, true) +
+    item('Resolução', s.w ? `${s.w}×${s.h}` : '…') +
+    item('Quadros por segundo', `${Math.round(s.fps || 0)} <small>→ TV ${Math.round(tv.fps || 0)}</small>`) +
+    item('Banda', s.mbps != null ? s.mbps.toFixed(1) + ' <small>Mbps</small>' : '…') +
+    item('Codec', `${s.codec || '…'} <small>${enc}</small>`) +
+    item('Rede (ida e volta)', s.rtt != null ? Math.round(s.rtt) + ' <small>ms</small>' : '…') +
+    item('Perdas na TV', tv.lost != null ? tv.lost + ' <small>pacotes</small>' : '…') +
+    (limite ? `<div class="stat big"><div class="k">Aviso</div><div class="v" style="font-size:14px">${limite}</div></div>` : '');
+}
+
+// ---------- configurações ----------
+function renderQuality() {
+  const box = $('#quality');
+  box.innerHTML = '';
+  for (const [k, q] of Object.entries(QUALIDADES)) {
+    const b = el('button', k === cfg.quality ? 'on' : '', q.nome);
+    b.onclick = async () => { cfg = await sv.setCfg({ quality: k }); renderQuality(); reiniciarPeer(); };
+    box.appendChild(b);
+  }
+  $('#qualityDesc').textContent = (QUALIDADES[cfg.quality] || QUALIDADES.fluido).desc;
+}
+
+const AUDIO_DESC = {
+  tv: 'O som sai só na TV. O PC fica mudo enquanto transmite.',
+  both: 'O som sai no PC e na TV ao mesmo tempo.',
+  off: 'Só a imagem.',
+};
+function renderAudio() {
+  document.querySelectorAll('#audio button').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === cfg.audio);
+    b.onclick = async () => {
+      cfg = await sv.setCfg({ audio: b.dataset.v }); renderAudio();
+      if (cast) { const tv = cast.tv; await stopCast(true); castTo(tv); }
+    };
+  });
+  $('#audioDesc').textContent = platform === 'win32' ? AUDIO_DESC[cfg.audio] : 'O som do PC só pode ser capturado no Windows.';
+}
+
+function renderUpdate(u) {
+  const box = $('#update');
+  box.innerHTML = '';
+  if (!u || u.state === 'parado' || u.state === 'em-dia' || u.state === 'procurando' || u.state === 'erro') { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  if (u.state === 'baixando') box.textContent = `Baixando a versão ${u.version || ''}… ${u.percent || 0}%`;
+  if (u.state === 'pronto') {
+    box.appendChild(el('span', null, 'Versão ' + esc(u.version) + ' pronta.'));
+    const b = el('button', 'primary small', 'Reiniciar e atualizar');
+    b.onclick = () => sv.installUpdate();
+    box.appendChild(b);
+  }
+}
+
+// ---------- início ----------
+(async () => {
+  const i = await sv.init();
+  cfg = i.cfg; platform = i.platform;
+  $('#ver').textContent = 'ShareVision ' + i.version;
+  $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
+  renderQuality(); renderAudio(); renderUpdate(i.update);
+  $('#codec').value = cfg.codec;
+  $('#codec').onchange = async e => { cfg = await sv.setCfg({ codec: e.target.value }); reiniciarPeer(); };
+  $('#autoReconnect').checked = cfg.autoReconnect;
+  $('#autoReconnect').onchange = async e => { cfg = await sv.setCfg({ autoReconnect: e.target.checked }); };
+  document.querySelectorAll('.src-tabs button').forEach(b => b.onclick = () => {
+    srcTab = b.dataset.tab;
+    document.querySelectorAll('.src-tabs button').forEach(x => x.classList.toggle('on', x === b));
+    renderSources();
+  });
+  $('#refreshSrc').onclick = loadSources;
+  $('#refreshTvs').onclick = () => sv.refreshTvs();
+  $('#addIp').onclick = async () => {
+    const ip = $('#manualIp').value.trim();
+    if (!(await sv.addTv(ip))) { toast('Esse IP não parece certo. Exemplo: 192.168.0.42'); return; }
+    if (!cfg.manualIps.includes(ip)) cfg.manualIps.push(ip);
+    $('#manualIp').value = '';
+    renderTvs();
+    toast('Procurando a TV em ' + ip + '…');
+  };
+  $('#stop').onclick = () => stopCast(true);
+
+  sv.onTvs(list => { tvs = list; renderTvs(); });
+  sv.onSig(m => {
+    if (!cast) return;
+    if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
+    if (cast.sender) cast.sender.handle(m);
+  });
+  sv.onSigClosed(() => { if (cast && !cast.userStop) perdeu(); });
+  sv.onStopRequest(() => stopCast(true));
+  sv.onUpdate(renderUpdate);
+
+  renderTvs();
+  sv.refreshTvs();
+  loadSources();
+  // Miniaturas das janelas mudam o tempo todo: atualiza de vez em quando enquanto a janela está aberta.
+  setInterval(() => { if (!document.hidden && !cast) loadSources(); }, 8000);
+})();
