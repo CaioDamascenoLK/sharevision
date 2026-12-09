@@ -1,0 +1,51 @@
+# ShareVision
+
+**Manda a tela e o som do PC pra uma TV Android pelo Wi-Fi.** Sem Chromecast, sem Miracast que funciona quando quer, sem cabo.
+
+🇺🇸 [Read in English](README.md)
+
+![App do PC](docs/pc.png)
+
+## O que faz
+
+- **Acha as TVs sozinho**: abra o ShareVision na TV e ela aparece no PC
+- **Tela inteira ou só uma janela**, dá pra trocar no meio da transmissão
+- **Som do PC na TV**, com opção de deixar o PC mudo
+- **Atraso baixo**: WebRTC com H.264 codificado pela placa de vídeo e decodificado pelo chip da TV. O app do PC mostra o atraso estimado ao vivo.
+- **Qualidades**: Fluido (1080p60), Nítido (até 1440p pra texto), Leve (720p pra Wi-Fi fraco), Máximo (até 4K60)
+- **Reconecta sozinho** se a TV cair
+- **Os dois apps se atualizam sozinhos** pelo GitHub Releases
+
+![App da TV](docs/tv.png)
+
+## Instalar
+
+**PC (Windows):** baixe o `ShareVision-Setup-x.y.z.exe` em [Releases](https://github.com/CaioDamascenoLK/sharevision/releases). Se o Windows disser "O Windows protegeu o computador" (o app não tem assinatura paga): **Mais informações → Executar assim mesmo**.
+
+**TV (Android TV / Google TV):** instale o app **Downloader** pela Play Store, permita que ele instale apps desconhecidos e abra este endereço:
+
+```
+github.com/CaioDamascenoLK/sharevision/releases/latest/download/ShareVision-TV.apk
+```
+
+Depois disso o app da TV avisa quando tiver versão nova: é só apertar OK.
+
+Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
+
+## No controle da TV
+
+- **OK**: mostra/esconde o painel de latência
+- **Voltar duas vezes**: para a transmissão
+
+## Como funciona
+
+1. **Achar TVs:** o PC manda `{"t":"find"}` em broadcast UDP na porta 47810 e cada TV responde com nome, versão e tamanho da tela. Só o PC pergunta, então o Windows não pede liberação de firewall.
+2. **Sinalização:** o PC abre uma conexão TCP com a TV (porta 47812) e os dois trocam linhas JSON (offer, answer, ICE). Quem é servidor é a TV, de novo pra não esbarrar no firewall do PC.
+3. **Vídeo e som:** WebRTC direto entre os dois. O PC prefere H.264 e já começa com bitrate alto. A TV pede espera zero no buffer e som Opus estéreo. O receptor é uma página web dentro de uma casquinha nativa com WebView (`android/app/src/main/assets`).
+
+A chave de assinatura `.jks` está no repo de propósito, pro GitHub Actions assinar toda versão com a mesma chave (o Android recusa atualização assinada com outra).
+
+## Próximos passos
+
+- **v0.2**: controle remoto da TV como mouse do PC
+- **v0.3**: TV como segundo monitor (estender, não espelhar) e botão no DeckFriend

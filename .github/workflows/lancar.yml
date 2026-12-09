@@ -53,7 +53,10 @@ jobs:
         if: failure()
         run: |
           grep -E "^e: |error:|What went wrong|Could not|> " build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
-      - run: cp android/app/build/outputs/apk/release/app-release.apk "ShareVision-TV-${{ needs.versao.outputs.version }}.apk"
+      # Duas cópias: uma com a versão no nome e uma com nome fixo, pro link curto de "última versão".
+      - run: |
+          cp android/app/build/outputs/apk/release/app-release.apk "ShareVision-TV-${{ needs.versao.outputs.version }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk ShareVision-TV.apk
       - uses: actions/upload-artifact@v4
         with:
           name: apk

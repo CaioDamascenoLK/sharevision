@@ -1,3 +1,55 @@
 # ShareVision
 
-Manda a tela e o som do PC pra uma TV Android pelo Wi-Fi. (README completo chegando.)
+**Send your PC screen and sound to an Android TV over Wi-Fi.** No Chromecast, no Miracast lottery, no cable.
+
+🇧🇷 [Leia em português](LEIA-ME.md)
+
+![PC app](docs/pc.png)
+
+## What it does
+
+- **Finds TVs on its own**: open ShareVision on the TV and it shows up on the PC
+- **Whole screen or a single window**, switchable while streaming
+- **PC sound on the TV**, optionally muting the PC
+- **Low latency**: WebRTC with H.264 encoded by your GPU and decoded by the TV's video chip. The PC app shows the estimated screen-to-screen delay live.
+- **Quality presets**: Smooth (1080p60), Sharp (up to 1440p for text), Light (720p for weak Wi-Fi), Max (up to 4K60)
+- **Reconnects by itself** if the TV drops
+- **Both apps update themselves** from GitHub Releases
+
+![TV app](docs/tv.png)
+
+## Install
+
+**PC (Windows):** download `ShareVision-Setup-x.y.z.exe` from [Releases](https://github.com/CaioDamascenoLK/sharevision/releases). Windows may say "Windows protected your PC" (the app isn't code-signed): **More info → Run anyway**.
+
+**TV (Android TV / Google TV):** install the **Downloader** app from the Play Store, allow it to install unknown apps, and open this address:
+
+```
+github.com/CaioDamascenoLK/sharevision/releases/latest/download/ShareVision-TV.apk
+```
+
+After that, the TV app warns you when there's a new version: press OK to update.
+
+For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
+
+## On the TV remote
+
+- **OK**: shows/hides the latency panel
+- **Back twice**: stops the stream
+
+## How it works
+
+1. **Discovery:** the PC broadcasts `{"t":"find"}` over UDP port 47810 and each TV answers with its name, version and screen size. Only the PC asks, so Windows doesn't need a firewall exception.
+2. **Signaling:** the PC opens a TCP connection to the TV (port 47812) and they exchange newline-delimited JSON (offer, answer, ICE). The TV is the server, again to stay clear of the PC firewall.
+3. **Media:** WebRTC straight between them. The PC prefers H.264 and starts at a high bitrate. The TV asks for zero jitter buffer and stereo Opus. The receiver is a web page inside a native WebView shell (`android/app/src/main/assets`).
+
+The `.jks` signing key is committed on purpose so CI can sign every version with the same key (Android refuses updates signed with a different one).
+
+## Roadmap
+
+- **v0.2**: TV remote as a PC mouse
+- **v0.3**: TV as a second monitor (extend, not mirror), plus a DeckFriend button
+
+---
+
+Made by [Caio Damasceno de Carvalho](https://github.com/CaioDamascenoLK).
