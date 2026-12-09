@@ -68,30 +68,42 @@ class FlvFrames {
   }
 }
 
-// ---------- encoders, do melhor pro mais simples ----------
+// ---------- jeitos de capturar + codificar, do melhor pro mais simples ----------
+// cap 'dda' = Desktop Duplication (quadro fica na placa de vídeo, o mais rápido)
+// cap 'gdi' = captura antiga do Windows (plano B quando a outra não abre)
+// down = o quadro precisa vir pra memória (encoder em outra placa, ou de software)
 function encoders(q) {
   const br = Math.round(q.br / 1000) + 'k';
   const buf = Math.round(q.br / q.fps * 2 / 1000) + 'k'; // ~2 quadros de folga: quadros de tamanho parecido, sem picos
   const comum = ['-g', String(q.fps * 5), '-bf', '0'];
+  const nvenc = ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-delay', '0',
+    '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', buf, '-profile:v', 'high', '-forced-idr', '1', ...comum];
+  const amf = ['-c:v', 'h264_amf', '-usage', 'ultralowlatency', '-quality', 'speed', '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum];
+  const qsv = ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-async_depth', '1', '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum];
+  const x264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum];
   return [
-    { id: 'nvenc', nome: 'placa NVIDIA (NVENC)', args: ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-delay', '0',
-      '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', buf, '-profile:v', 'high', '-forced-idr', '1', ...comum] },
-    { id: 'amf', nome: 'placa AMD (AMF)', args: ['-c:v', 'h264_amf', '-usage', 'ultralowlatency', '-quality', 'speed', '-rc', 'cbr',
-      '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum] },
-    { id: 'qsv', nome: 'Intel Quick Sync', down: 'nv12', args: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-async_depth', '1',
-      '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum] },
-    { id: 'x264', nome: 'processador (x264)', down: 'yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
-      '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum] },
+    { id: 'nvenc', cap: 'dda', nome: 'placa NVIDIA (NVENC)', args: nvenc },
+    { id: 'amf', cap: 'dda', nome: 'placa AMD (AMF)', args: amf },
+    // Notebook com duas placas: a tela está numa e o NVENC na outra, então o quadro passa pela memória.
+    { id: 'nvenc-mem', cap: 'dda', down: 'nv12', nome: 'placa NVIDIA (NVENC, via memória)', args: nvenc },
+    { id: 'qsv', cap: 'dda', down: 'nv12', nome: 'Intel Quick Sync', args: qsv },
+    { id: 'x264', cap: 'dda', down: 'yuv420p', nome: 'processador (x264)', args: x264 },
+    { id: 'gdi-nvenc', cap: 'gdi', down: 'nv12', nome: 'placa NVIDIA (NVENC, captura antiga)', args: nvenc },
+    { id: 'gdi-amf', cap: 'gdi', down: 'nv12', nome: 'placa AMD (AMF, captura antiga)', args: amf },
+    { id: 'gdi-x264', cap: 'gdi', down: 'yuv420p', nome: 'processador (x264, captura antiga)', args: x264 },
   ];
 }
 
 function ffmpegArgs(enc, o) {
-  const a = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', 'nobuffer',
-    ...(o.input || ['-f', 'lavfi', '-i', `ddagrab=output_idx=${o.idx}:framerate=${o.q.fps}:draw_mouse=1`])];
-  // Reduzir a resolução ou mandar pro encoder de software exige trazer o quadro da placa pra memória.
+  let input;
+  if (o.input) input = o.input;
+  else if (enc.cap === 'gdi') input = ['-f', 'gdigrab', '-framerate', String(o.q.fps), '-draw_mouse', '1', '-i', 'desktop'];
+  else input = ['-f', 'lavfi', '-i', `ddagrab=output_idx=${o.idx}:framerate=${o.q.fps}:draw_mouse=1`];
+  const a = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', 'nobuffer', ...input];
   const precisaReduzir = o.screenH && o.q.h && o.q.h < o.screenH;
   if (enc.down || precisaReduzir) {
-    const f = o.input ? [] : ['hwdownload', 'format=bgra']; // (entrada de teste já vem na memória)
+    // Quadro da placa (dda) precisa descer pra memória antes de filtro de software.
+    const f = enc.cap === 'dda' && !o.input ? ['hwdownload', 'format=bgra'] : [];
     if (precisaReduzir) f.push(`scale=-2:${o.q.h}:flags=fast_bilinear`);
     if (enc.down) f.push('format=' + enc.down);
     a.push('-vf', f.join(','));
@@ -196,9 +208,10 @@ class NativeStream extends EventEmitter {
     if (!this.active || !this.sock) return;
     const q = { ...this.opts.q, br: this.br };
     const todos = encoders(q).filter(e => !this.opts.only || this.opts.only.includes(e.id));
+    if (!lista) this.erros = [];
     lista = lista || (this.encoderOk ? [todos.find(e => e.id === this.encoderOk), ...todos.filter(e => e.id !== this.encoderOk)] : todos);
     const enc = lista[0];
-    if (!enc) { this.emit('state', { s: 'erro', m: 'nenhum encoder funcionou (veja o Registro)' }); return; }
+    if (!enc) { this.emit('state', { s: 'erro', m: 'nenhum jeito de capturar funcionou (veja o Registro)' }); return; }
     const args = ffmpegArgs(enc, { idx: this.opts.idx, q, screenH: this.opts.screenH, input: this.opts.input });
     this.emit('log', 'vídeo nativo: ' + enc.nome + ', ' + (q.h || 'resolução da tela') + 'p ' + q.fps + ' fps, ' + (q.br / 1e6).toFixed(0) + ' Mbps');
     const ff = spawn(this.exe, args, { windowsHide: true });

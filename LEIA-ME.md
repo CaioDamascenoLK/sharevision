@@ -8,6 +8,8 @@
 
 ## O que faz
 
+- **Modo Jogo nativo** (Windows): a tela é capturada direto da placa de vídeo e codificada em H.264 pelo encoder dela (NVENC, AMF ou Quick Sync), e a TV decodifica no chip de vídeo em modo baixa latência, desenhando direto na tela, sem navegador no meio. O FFmpeg é baixado sozinho na primeira vez (~100 MB). O modo **Compatível** (WebRTC) continua lá pra transmitir janelas.
+
 - **Acha as TVs sozinho**: abra o ShareVision na TV e ela aparece no PC
 - **Tela inteira ou só uma janela**, dá pra trocar no meio da transmissão
 - **Som do PC na TV**, com opção de deixar o PC mudo
@@ -46,6 +48,10 @@ Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
 - **Voltar duas vezes**: para a transmissão
 
 ## Como funciona
+
+**Modo Jogo nativo:** o FFmpeg captura com `ddagrab` (Desktop Duplication) e codifica no encoder da placa com preset de latência mínima (sem B-frames, CBR com buffer de ~2 quadros). A saída é FLV porque cada tag é exatamente um quadro: o PC manda cada quadro pra TV (TCP, porta 47813) assim que ele sai do encoder. Na TV, o `MediaCodec` roda com `KEY_LOW_LATENCY` e as chaves de baixa latência de cada fabricante de chip, desenhando numa `SurfaceView` embaixo da página. Controle, mouse e vibração vão pela conexão de controle (TCP 47812), direto entre o Android e o ajudante do Windows.
+
+**Modo compatível:**
 
 1. **Achar TVs:** o PC manda `{"t":"find"}` em broadcast UDP na porta 47810 e cada TV responde com nome, versão e tamanho da tela. Só o PC pergunta, então o Windows não pede liberação de firewall.
 2. **Sinalização:** o PC abre uma conexão TCP com a TV (porta 47812) e os dois trocam linhas JSON (offer, answer, ICE). Quem é servidor é a TV, de novo pra não esbarrar no firewall do PC.

@@ -8,6 +8,8 @@
 
 ## What it does
 
+- **Native Game mode** (Windows): the screen is captured straight from the GPU and encoded to H.264 by its hardware encoder (NVENC, AMF or Quick Sync); the TV decodes it on its video chip in low-latency mode and draws it directly, no browser in between. FFmpeg is downloaded automatically the first time (~100 MB). The **Compatible** engine (WebRTC) is still there for streaming single windows.
+
 - **Finds TVs on its own**: open ShareVision on the TV and it shows up on the PC
 - **Whole screen or a single window**, switchable while streaming
 - **PC sound on the TV**, optionally muting the PC
@@ -46,6 +48,10 @@ For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
 - **Back twice**: stops the stream
 
 ## How it works
+
+**Native Game mode:** FFmpeg captures with `ddagrab` (Desktop Duplication) and encodes on the GPU's encoder with a lowest-latency preset (no B-frames, CBR with a ~2-frame buffer). Output is FLV because each tag is exactly one frame, so the PC sends every frame to the TV (TCP port 47813) the moment the encoder emits it. On the TV, `MediaCodec` runs with `KEY_LOW_LATENCY` plus each chip vendor's low-latency keys, rendering into a `SurfaceView` under the page. Controller, mouse and rumble travel over the control connection (TCP 47812), straight between Android and the Windows helper.
+
+**Compatible engine:**
 
 1. **Discovery:** the PC broadcasts `{"t":"find"}` over UDP port 47810 and each TV answers with its name, version and screen size. Only the PC asks, so Windows doesn't need a firewall exception.
 2. **Signaling:** the PC opens a TCP connection to the TV (port 47812) and they exchange newline-delimited JSON (offer, answer, ICE). The TV is the server, again to stay clear of the PC firewall.

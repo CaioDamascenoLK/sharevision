@@ -1,7 +1,7 @@
 {
   "name": "sharevision",
   "productName": "ShareVision",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Manda a tela e o som do PC pra uma TV Android pelo Wi-Fi.",
   "author": "Caio Damasceno de Carvalho",
   "main": "main.js",
@@ -25,6 +25,7 @@
     },
     "files": [
       "main.js",
+      "native.js",
       "preload.js",
       "src/**/*",
       "package.json"
