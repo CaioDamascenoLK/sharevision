@@ -20,17 +20,42 @@
   "build": {
     "appId": "com.caio.sharevision",
     "productName": "ShareVision",
-    "directories": { "output": "dist" },
-    "files": ["main.js", "preload.js", "src/**/*", "package.json"],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "package.json"
+    ],
     "win": {
       "target": "nsis",
       "icon": "src/icon256.png",
       "artifactName": "ShareVision-Setup-${version}.${ext}"
     },
-    "nsis": { "oneClick": true, "perMachine": false, "runAfterFinish": true },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true
+    },
     "publish": [
-      { "provider": "github", "owner": "CaioDamascenoLK", "repo": "sharevision", "releaseType": "release" }
+      {
+        "provider": "github",
+        "owner": "CaioDamascenoLK",
+        "repo": "sharevision",
+        "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": "vendor"
+      }
     ]
   },
-  "repository": { "type": "git", "url": "https://github.com/CaioDamascenoLK/sharevision.git" }
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CaioDamascenoLK/sharevision.git"
+  }
 }

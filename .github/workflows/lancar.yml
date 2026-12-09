@@ -7,7 +7,7 @@ name: Lançar versão
 on:
   push:
     branches: [main]
-    paths: ['package.json', 'android/**', '.github/workflows/**']
+    paths: ['package.json', 'android/**', 'src/helper.ps1', 'scripts/**', '.github/workflows/**']
   workflow_dispatch:
 
 permissions:
@@ -62,15 +62,41 @@ jobs:
           name: apk
           path: ShareVision-TV*.apk
 
+  # Testa o ajudante do Windows (controle virtual + mouse) a cada mudança: ele é compilado
+  # na hora pelo Windows PowerShell no PC do usuário, então um erro só apareceria lá.
+  ajudante:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Baixar o controle virtual (ViGEm)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/baixar-vigem.ps1
+      - name: Compilar o ajudante no Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File src/helper.ps1 -Dll "$pwd\vendor\Nefarius.ViGEm.Client.dll" -Check
+          $out | ForEach-Object { Write-Host $_ }
+          if (-not ($out -match 'vigem=True')) { ($out -join ' ') | ForEach-Object { Write-Host "::error::$_" }; throw 'o ajudante não compilou com o ViGEm' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vendor
+          path: vendor
+
   windows:
     runs-on: windows-latest
-    needs: [versao, tv]
+    needs: [versao, tv, ajudante]
     if: needs.versao.outputs.nova == '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          name: vendor
+          path: vendor
       - run: npm install
       - run: npx electron-builder --win nsis --publish always
         env:
