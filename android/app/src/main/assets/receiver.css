@@ -36,3 +36,6 @@ h1 b { background: linear-gradient(135deg, #7c5cff, #22d3ee); -webkit-background
 .overlay .logs { margin-top: 1vh; font: 1.5vh monospace; color: #9aa3bd; border-top: 1px solid #ffffff22; padding-top: .8vh; max-width: 60vw; }
 .tips { font-size: 2vh; color: #7d84a0; max-width: 110vh; margin: 2vh 0 0; line-height: 1.5; }
 .tips b { color: #b8bdd0; font-weight: 600; }
+/* Modo nativo: a página fica transparente e o vídeo do Android aparece por baixo. */
+body.native, html:has(body.native) { background: transparent !important; }
+body.native #v { display: none; }

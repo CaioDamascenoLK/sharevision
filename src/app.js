@@ -109,6 +109,11 @@ async function chooseSource(id) {
   if (id === selSrc) return;
   selSrc = id;
   renderSources();
+  if (cast && cast.native) {
+    if (!id.startsWith('screen:')) toast('No modo nativo só dá pra transmitir a tela inteira: a janela vai pela tela principal.');
+    ligarNativo();
+    return;
+  }
   if (cast && cast.sender && cast.phase !== 'conectando') {
     // Troca o que está passando na TV sem derrubar a conexão.
     try {
@@ -149,7 +154,7 @@ function previa(stream) {
   clearInterval(previaTimer); previaTimer = null;
   const img = $('#preview');
   if (previaVideo) { previaVideo.srcObject = null; previaVideo = null; }
-  if (!stream) { img.removeAttribute('src'); $('#previewOff').classList.remove('hidden'); return; }
+  if (!stream) { img.removeAttribute('src'); $('#previewOff').classList.remove('hidden'); $('#previewOff').textContent = 'Nada sendo transmitido.'; return; }
   $('#previewOff').classList.add('hidden');
   const v = previaVideo = document.createElement('video');
   v.muted = true; v.srcObject = new MediaStream(stream.getVideoTracks()); v.play().catch(() => { });
@@ -164,17 +169,48 @@ function previa(stream) {
   previaTimer = setInterval(foto, 1000);
 }
 
+// ---------- motor de vídeo ----------
+// Nativo: FFmpeg + encoder da placa de vídeo -> decodificador nativo da TV (menor atraso).
+// Compatível: WebRTC (funciona em qualquer coisa, mas com mais atraso).
+const usaNativo = tv => platform === 'win32' && (cfg.engine || 'native') === 'native' && !maisNova('0.3.0', tv.ver);
+
+async function ligarNativo() {
+  const c = cast;
+  if (!c || !c.native) return;
+  try {
+    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality });
+    if (r) registro('modo nativo: tela ' + (r.idx + 1) + ' (' + r.screenH + 'p)');
+  } catch (e) { registro('modo nativo: ' + e.message); toast('Modo nativo: ' + e.message); }
+}
+
+function previaNativa() {
+  previa(null);
+  $('#previewOff').classList.remove('hidden');
+  $('#previewOff').textContent = 'Modo Jogo nativo: a imagem vai direto da placa de vídeo pra TV.';
+}
+
 // ---------- transmitir ----------
 async function castTo(tv) {
   if (cast) await stopCast(true);
   if (!selSrc) { toast('Escolha uma tela ou janela primeiro.'); return; }
-  cast = { tv, phase: 'conectando', userStop: false, linked: false };
-  registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')');
+  cast = { tv, phase: 'conectando', userStop: false, linked: false, native: usaNativo(tv) };
+  registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')' + (cast.native ? ' no modo nativo' : ''));
+  if (!cast.native && (cfg.engine || 'native') === 'native' && platform === 'win32') registro('o app desta TV é anterior à 0.3.0: usando o modo compatível (atualize a TV)');
   renderTvs();
   try {
-    cast.stream = await capturar(true);
-    vigiarFim(cast.stream);
-    previa(cast.stream);
+    if (cast.native) {
+      // No nativo a imagem sai pelo FFmpeg; daqui só o som (se tiver).
+      if (cfg.audio !== 'off') {
+        const st = await capturar(true);
+        st.getVideoTracks().forEach(t => t.stop());
+        cast.stream = new MediaStream(st.getAudioTracks());
+      } else cast.stream = new MediaStream();
+      previaNativa();
+    } else {
+      cast.stream = await capturar(true);
+      vigiarFim(cast.stream);
+      previa(cast.stream);
+    }
     await conectar();
   } catch (e) {
     toast(e.message || String(e));
@@ -211,10 +247,10 @@ async function negociar() {
       if (st === 'connected') { c.falhas = 0; c.phase = 'ao-vivo'; sv.casting({ on: true, label: c.tv.name }); renderTvs(); }
       if (st === 'failed') perdeu();
     },
-    onStats: renderStats,
+    onStats: st => { if (!c.native) renderStats(st); },
     log: registro,
     // Fila grande na TV: renegocia (zera o que estava acumulado) já no degrau mais leve.
-    onFlush: () => { if (cast === c) negociar().catch(e => registro('limpar: ' + e.message)); },
+    onFlush: () => { if (cast === c && !c.native) negociar().catch(e => registro('limpar: ' + e.message)); },
     onInput: m => {
       if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
       if (m.t === 'px') { delete tvPads[m.i]; renderPads(); }
@@ -223,6 +259,7 @@ async function negociar() {
   });
   const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
   await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h }, c.tvCaps);
+  if (c.native && !c.nativeOn) { c.nativeOn = true; ligarNativo(); }
 }
 
 function perdeu() {
@@ -230,6 +267,7 @@ function perdeu() {
   if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
   if (cast.sender) cast.sender.stopPeer();
   sv.input({ t: 'off' });
+  if (cast.native) { sv.nativeStop(); cast.nativeOn = false; }
   cast.phase = 'reconectando';
   cast.falhas = (cast.falhas || 0) + 1;
   // Depois de algumas tentativas pelo mesmo TCP, derruba e liga de novo do zero.
@@ -265,6 +303,7 @@ async function stopCast(byUser) {
   cast = null;
   registro('transmissão parada');
   if (c.sender) c.sender.stop(); else if (c.stream) c.stream.getTracks().forEach(t => t.stop());
+  if (c.native) sv.nativeStop();
   sv.sigClose();
   sv.casting({ on: false });
   sv.input({ t: 'off' });
@@ -278,6 +317,7 @@ async function stopCast(byUser) {
 // pela mesma conexão com a TV (sem desligar e ligar de novo).
 async function reiniciarPeer() {
   if (!cast || !cast.sender || cast.phase === 'conectando') return;
+  if (cast.native) { registro('modo nativo: nova qualidade (' + cfg.quality + ')'); ligarNativo(); return; }
   registro('renegociando (' + cfg.quality + ', ' + cfg.codec + ')');
   try { await conectar(); } catch (e) { toast(e.message); }
 }
@@ -319,6 +359,22 @@ function renderStats(s) {
     (limite ? `<div class="stat big"><div class="k">Aviso</div><div class="v" style="font-size:14px">${limite}</div></div>` : '');
 }
 
+function renderStatsNativo(s) {
+  if (!cast) return;
+  const tv = s.tv || {};
+  const item = (k, v, big) => `<div class="stat${big ? ' big' : ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  const lat = s.latency ? Math.round(s.latency) + ' <small>ms (estimado)</small>' : '<small>medindo…</small>';
+  $('#stats').innerHTML =
+    item('Atraso tela do PC → TV', lat, true) +
+    item('Resolução', tv.w ? `${tv.w}×${tv.h}` : '…') +
+    item('Quadros por segundo', `${Math.round(s.fps || 0)} <small>→ TV ${Math.round(tv.fps || 0)}</small>`) +
+    item('Banda', (s.mbps || 0).toFixed(1) + ' <small>de ' + ((s.br || 0) / 1e6).toFixed(0) + ' Mbps</small>') +
+    item('Codec', `H264 <small>PC: ${esc(s.enc || '…')}</small>`) +
+    item('Decodificação na TV', tv.dec != null ? tv.dec.toFixed(1) + ' <small>ms · chip</small>' : '…') +
+    item('Rede (ida e volta)', s.rtt != null ? Math.round(s.rtt) + ' <small>ms</small>' : '…') +
+    (s.queue > 100000 ? `<div class="stat big"><div class="k">Aviso</div><div class="v" style="font-size:14px">rede no limite (${Math.round(s.queue / 1000)} KB esperando)</div></div>` : '');
+}
+
 // ---------- configurações ----------
 function renderQuality() {
   const box = $('#quality');
@@ -329,6 +385,23 @@ function renderQuality() {
     box.appendChild(b);
   }
   $('#qualityDesc').textContent = (QUALIDADES[cfg.quality] || QUALIDADES.fluido).desc;
+}
+
+const ENGINE_DESC = {
+  native: 'Nativo: placa de vídeo do PC e chip da TV, sem navegador no meio. Menor atraso, pra jogar. Só tela inteira.',
+  webrtc: 'Compatível: o motor antigo (WebRTC). Mais atraso, mas transmite janelas e funciona fora do Windows.',
+};
+function renderEngine() {
+  const e = cfg.engine || 'native';
+  document.querySelectorAll('#engine button').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === e);
+    b.onclick = async () => {
+      if (b.dataset.v === (cfg.engine || 'native')) return;
+      cfg = await sv.setCfg({ engine: b.dataset.v }); renderEngine();
+      if (cast) { const tv = cast.tv; await stopCast(true); castTo(tv); }
+    };
+  });
+  $('#engineDesc').textContent = platform === 'win32' ? ENGINE_DESC[e] : 'O modo nativo só existe no Windows.';
 }
 
 const AUDIO_DESC = {
@@ -412,10 +485,10 @@ function renderPads() {
 // ---------- início ----------
 (async () => {
   const i = await sv.init();
-  cfg = i.cfg; platform = i.platform; appVersion = i.version;
+  cfg = i.cfg; platform = i.testNative ? 'win32' : i.platform; appVersion = i.version;
   $('#ver').textContent = 'ShareVision ' + i.version;
   $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
-  renderQuality(); renderAudio(); renderUpdate(i.update);
+  renderQuality(); renderAudio(); renderEngine(); renderUpdate(i.update);
   $('#codec').value = cfg.codec;
   $('#codec').onchange = async e => { cfg = await sv.setCfg({ codec: e.target.value }); reiniciarPeer(); };
   $('#autoReconnect').checked = cfg.autoReconnect;
@@ -448,11 +521,32 @@ function renderPads() {
     if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
     if (m.t === 'failed') { registro('a TV disse que a conexão falhou'); perdeu(); return; }
     if (m.t === 'hi') { if (cast.hiResolve) cast.hiResolve(m); return; }
+    if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
+    if (m.t === 'px') { delete tvPads[m.i]; renderPads(); return; }
     if (cast.sender) cast.sender.handle(m);
   });
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
+  sv.onNative(ev => {
+    if (!cast || !cast.native) return;
+    if (ev.kind === 'log') registro(ev.m);
+    if (ev.kind === 'stats') renderStatsNativo(ev);
+    if (ev.kind === 'state') {
+      if (ev.s === 'ffmpeg') {
+        $('#previewOff').classList.remove('hidden');
+        $('#previewOff').textContent = ev.etapa === 'baixando'
+          ? 'Baixando o motor de vídeo (FFmpeg, ~' + (ev.mb || 100) + ' MB, só desta vez)… ' + (ev.p || 0) + '%'
+          : ev.etapa === 'extraindo' ? 'Instalando o FFmpeg…' : 'Preparando o motor de vídeo…';
+      }
+      if (ev.s === 'ao-vivo') {
+        previaNativa();
+        cast.phase = 'ao-vivo'; sv.casting({ on: true, label: cast.tv.name }); renderTvs();
+        registro('modo nativo no ar: ' + ev.enc);
+      }
+      if (ev.s === 'erro') { registro('modo nativo: ' + ev.m); toast('Modo nativo: ' + ev.m); }
+    }
+  });
   sv.onHelper(h => { helperInfo = h; renderHelper(); });
   sv.onRumble(r => { if (cast && cast.sender) cast.sender.sendTv({ t: 'rumble', i: r.i, l: r.l, s: r.s }); });
   helperInfo = await sv.helper(); renderHelper();

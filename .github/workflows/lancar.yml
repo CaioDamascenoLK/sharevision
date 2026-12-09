@@ -7,7 +7,7 @@ name: Lançar versão
 on:
   push:
     branches: [main]
-    paths: ['package.json', 'android/**', 'src/helper.ps1', 'scripts/**', '.github/workflows/**']
+    paths: ['package.json', 'android/**', 'src/helper.ps1', 'native.js', 'scripts/**', '.github/workflows/**']
   workflow_dispatch:
 
 permissions:
@@ -79,6 +79,13 @@ jobs:
           $out = powershell -NoProfile -ExecutionPolicy Bypass -File src/helper.ps1 -Dll "$pwd\vendor\Nefarius.ViGEm.Client.dll" -Check
           $out | ForEach-Object { Write-Host $_ }
           if (-not ($out -match 'vigem=True')) { ($out -join ' ') | ForEach-Object { Write-Host "::error::$_" }; throw 'o ajudante não compilou com o ViGEm' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Testar o modo nativo (baixar FFmpeg + capturar a tela)
+        continue-on-error: true
+        shell: bash
+        run: node scripts/teste-nativo.js
       - uses: actions/upload-artifact@v4
         with:
           name: vendor

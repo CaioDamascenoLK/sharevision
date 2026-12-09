@@ -17,6 +17,9 @@ import android.os.Vibrator
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -56,6 +59,9 @@ class MainActivity : Activity() {
     }
 
     private lateinit var web: WebView
+    private lateinit var video: NativeVideo
+    @Volatile var nativeOn = false
+        set(v) { field = v; if (v) streaming = true }
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
     private val writer = Executors.newSingleThreadExecutor()
@@ -124,7 +130,17 @@ class MainActivity : Activity() {
                 Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         }
         web.addJavascriptInterface(Bridge(), "Android")
-        setContentView(web)
+        // Vídeo nativo numa SurfaceView embaixo; a página (WebView transparente) por cima, pros avisos.
+        val root = FrameLayout(this)
+        root.setBackgroundColor(0xFF000000.toInt())
+        val surface = SurfaceView(this)
+        surface.visibility = View.GONE
+        root.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web.setBackgroundColor(0)
+        root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        video = NativeVideo(this, surface)
+        video.start()
         hideSystemUi()
         web.loadUrl("file:///android_asset/receiver.html")
         web.requestFocus()
@@ -153,19 +169,24 @@ class MainActivity : Activity() {
         main.post { if (!isDestroyed) web.evaluateJavascript(code, null) }
     }
 
+    // Manda uma linha JSON pro PC pela conexão de controle (a mesma da sinalização).
+    fun sendCtl(msg: String) {
+        val s = client ?: return
+        writer.execute {
+            try {
+                val out = s.getOutputStream()
+                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                out.flush()
+            } catch (e: Exception) {
+                Log.w(TAG, "envio falhou: ${e.message}")
+            }
+        }
+    }
+
     inner class Bridge {
         @JavascriptInterface
         fun send(msg: String) {
-            val s = client ?: return
-            writer.execute {
-                try {
-                    val out = s.getOutputStream()
-                    out.write((msg + "\n").toByteArray(Charsets.UTF_8))
-                    out.flush()
-                } catch (e: Exception) {
-                    Log.w(TAG, "envio falhou: ${e.message}")
-                }
-            }
+            sendCtl(msg)
         }
 
         @JavascriptInterface
@@ -178,7 +199,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun setStreaming(on: Boolean) {
-            streaming = on
+            streaming = on || nativeOn
         }
 
         @JavascriptInterface
@@ -320,6 +341,15 @@ class MainActivity : Activity() {
                 val line = r.readLine() ?: break
                 if (client !== s) break // outro PC assumiu
                 if (line.isBlank()) continue
+                // Algumas mensagens são resolvidas aqui mesmo, sem passar pela página (mais rápido).
+                if (line.startsWith("{\"t\":\"ping\"")) { sendCtl(line.replace("\"ping\"", "\"pong\"")); continue }
+                if (line.startsWith("{\"t\":\"rumble\"")) {
+                    try {
+                        val j = JSONObject(line)
+                        main.post { vibrate(j.optInt("i"), j.optInt("l"), j.optInt("s")) }
+                    } catch (_: Exception) { }
+                    continue
+                }
                 toJs("SV.fromPc(" + JSONObject.quote(line) + ")")
             }
         } catch (e: Exception) {
@@ -334,6 +364,7 @@ class MainActivity : Activity() {
 
     private fun stopNetwork() {
         running = false
+        try { video.stop() } catch (_: Exception) { }
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
         try { udp?.close() } catch (_: Exception) { }
@@ -394,6 +425,7 @@ class MainActivity : Activity() {
             override fun onInputDeviceChanged(id: Int) {}
             override fun onInputDeviceRemoved(id: Int) {
                 val slot = slots.remove(id) ?: return
+                sendCtl("{\"t\":\"px\",\"i\":$slot}")
                 web.evaluateJavascript("SV.padOff($slot)", null)
             }
         }, main)
@@ -420,7 +452,9 @@ class MainActivity : Activity() {
         val free = (0..3).firstOrNull { it !in used } ?: return -1
         slots[dev.id] = free
         pads[free] = Pad()
-        web.evaluateJavascript("SV.padConnected($free," + JSONObject.quote(dev.name ?: "Controle") + ")", null)
+        val name = dev.name ?: "Controle"
+        sendCtl(JSONObject().put("t", "padname").put("i", free).put("name", name).toString())
+        web.evaluateJavascript("SV.padConnected($free," + JSONObject.quote(name) + ")", null)
         return free
     }
 
@@ -514,7 +548,8 @@ class MainActivity : Activity() {
                 p.dirty = false
                 val lt = if (p.ltDig) 255 else p.lt
                 val rt = if (p.rtDig) 255 else p.rt
-                web.evaluateJavascript("SV.pad($i,${p.btn or p.hat},${p.lx},${p.ly},${p.rx},${p.ry},$lt,$rt)", null)
+                // Direto pro PC pela conexão de controle: sem passar pela página.
+                sendCtl("{\"t\":\"p\",\"v\":[$i,${p.btn or p.hat},${p.lx},${p.ly},${p.rx},${p.ry},$lt,$rt]}")
             }
         }
     }

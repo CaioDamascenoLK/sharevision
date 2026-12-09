@@ -6,13 +6,14 @@
 //   2. Sinalização: o PC abre uma conexão TCP com a TV (porta 47812) e troca linhas JSON
 //      (offer / answer / ice). Quem tem servidor é a TV, de novo pra não esbarrar no firewall.
 //   3. Vídeo e som: WebRTC direto entre os dois (H.264 de preferência, decodificado pelo chip da TV).
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, powerSaveBlocker, shell, screen } = require('electron');
 const dgram = require('dgram');
 const net = require('net');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { NativeStream } = require('./native');
 let autoUpdater = null;
 try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* rodando sem o pacote */ }
 
@@ -103,7 +104,8 @@ function connectTv(id) {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         if (!line.trim()) continue;
-        try { send('sig', JSON.parse(line)); } catch { }
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        fromTv(m);
       }
     });
     s.on('error', e => { if (!ok) { clearTimeout(t); reject(new Error('Não deu pra conectar na TV (' + e.code + ').')); } });
@@ -145,6 +147,51 @@ function updateTv(id) {
   s.on('close', () => { clearTimeout(t); if (updSocks.get(id) === s) { updSocks.delete(id); if (resposta) send('tvupd', { id, s: 'reiniciando' }); } });
   s.on('error', () => { clearTimeout(t); send('tvupd', { id, s: 'erro', m: 'não conectou na TV' }); fim(); });
   return true;
+}
+
+// Mensagens que chegam da TV pela conexão de controle. Controle, mouse e teclas vão direto pro
+// ajudante do Windows, sem passar pela janela (menos atraso).
+const ENTRADA = new Set(['p', 'px', 'mm', 'mb', 'wh', 'key']);
+function fromTv(m) {
+  if (ENTRADA.has(m.t)) { onInput(m); if (m.t !== 'px') return; }
+  if (m.t === 'nst') { if (nativo) nativo.tvStats(m); return; }
+  if (m.t === 'pong') { if (nativo && m.ts) nativo.setRtt(Date.now() - m.ts); return; }
+  send('sig', m);
+}
+setInterval(() => { if (sock) { try { sock.write(JSON.stringify({ t: 'ping', ts: Date.now() }) + '\n'); } catch { } } }, 1000);
+
+// ---------- Modo Jogo nativo ----------
+let nativo = null;
+const NQ = {
+  jogo: { fps: 60, br: 20e6, h: 1080 },
+  fluido: { fps: 60, br: 15e6, h: 1080 },
+  nitido: { fps: 30, br: 20e6, h: 1440 },
+  leve: { fps: 30, br: 6e6, h: 720 },
+  maximo: { fps: 60, br: 35e6, h: 2160 },
+};
+function getNativo() {
+  if (nativo) return nativo;
+  nativo = new NativeStream(app.getPath('userData'));
+  nativo.on('state', st => send('native', { kind: 'state', ...st }));
+  nativo.on('stats', st => send('native', { kind: 'stats', ...st }));
+  nativo.on('log', m => send('native', { kind: 'log', m }));
+  return nativo;
+}
+async function startNativo(o) {
+  const tv = tvs.get(sockTv);
+  if (!tv) throw new Error('sem conexão com a TV');
+  // Qual monitor: a posição da tela escolhida entre as telas (o FFmpeg conta igual ao Windows).
+  const telas = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
+  let idx = Math.max(0, telas.findIndex(t => t.id === o.sourceId));
+  if (!o.sourceId || !o.sourceId.startsWith('screen:')) idx = 0; // janela: usa a tela principal
+  const src = telas[idx];
+  const disp = screen.getAllDisplays().find(d => src && String(d.id) === String(src.display_id)) || screen.getPrimaryDisplay();
+  const screenH = Math.round(disp.size.height * disp.scaleFactor);
+  const q = { ...(NQ[o.quality] || NQ.jogo) };
+  q.h = Math.min(q.h, screenH, Math.min(tv.w || 9999, tv.h || 9999));
+  const teste = process.env.SV_TEST_NATIVE ? { ffmpeg: 'ffmpeg', only: ['x264'], input: ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60'] } : {};
+  await getNativo().start({ ip: tv.ip, idx, q, screenH, ...teste });
+  return { idx, screenH };
 }
 
 function closeSock() {
@@ -202,7 +249,11 @@ function startHelper() {
     while ((i = buf.indexOf('\n')) >= 0) {
       const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); }
-      else if (l.startsWith('R ')) { const [, pi, big, small] = l.split(' '); send('rumble', { i: +pi, l: +big, s: +small }); }
+      else if (l.startsWith('R ')) {
+        // Vibração pedida pelo jogo: direto pra TV pela conexão de controle.
+        const [, pi, big, small] = l.split(' ');
+        if (sock) { try { sock.write(JSON.stringify({ t: 'rumble', i: +pi, l: +big, s: +small }) + '\n'); } catch { } }
+      }
       else if (l) console.log('[ajudante]', l);
     }
   });
@@ -291,7 +342,7 @@ function setupUpdater() {
 }
 
 // ---------- IPC ----------
-ipcMain.handle('init', () => ({ cfg, version: app.getVersion(), platform: process.platform, pc: os.hostname(), update: updState }));
+ipcMain.handle('init', () => ({ cfg, version: app.getVersion(), platform: process.platform, pc: os.hostname(), update: updState, testNative: !!process.env.SV_TEST_NATIVE }));
 ipcMain.handle('cfg:set', (e, patch) => { cfg = { ...cfg, ...patch }; saveCfg(); return cfg; });
 ipcMain.handle('sources', () => listSources());
 ipcMain.handle('tvs', () => { pushTvs(); find(); return true; });
@@ -312,6 +363,8 @@ ipcMain.handle('update:install', () => { quitting = true; autoUpdater.quitAndIns
 ipcMain.on('open', (e, url) => shell.openExternal(url));
 ipcMain.on('input', (e, m) => onInput(m));
 ipcMain.handle('tv:update', (e, id) => updateTv(id));
+ipcMain.handle('native:start', (e, o) => startNativo(o));
+ipcMain.handle('native:stop', () => { if (nativo) nativo.stop(); return true; });
 ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
 ipcMain.handle('helper:restart', () => { restartHelper(); return true; });
 ipcMain.handle('vigem:install', async () => {
@@ -337,6 +390,6 @@ else {
     startHelper();
     setupUpdater();
   });
-  app.on('before-quit', () => { quitting = true; closeSock(); if (helper) { try { helper.stdin.write('Q\n'); } catch { } setTimeout(() => helper && helper.kill(), 300); } });
+  app.on('before-quit', () => { quitting = true; if (nativo) nativo.stop(); closeSock(); if (helper) { try { helper.stdin.write('Q\n'); } catch { } setTimeout(() => helper && helper.kill(), 300); } });
   app.on('window-all-closed', () => { });
 }

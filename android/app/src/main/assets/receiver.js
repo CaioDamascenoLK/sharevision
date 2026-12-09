@@ -71,6 +71,7 @@ const SV = (() => {
   }
 
   function showIdle() {
+    if (nativeOn) return;
     playing = false;
     try { A.setStreaming(false); } catch { }
     $('#idle').classList.remove('hidden');
@@ -165,7 +166,7 @@ const SV = (() => {
       const ch = e.channel;
       if (ch.label === 'svr') {
         dcRel = ch;
-        ch.onopen = () => { for (const i in padNames) sendRel({ t: 'padname', i: +i, name: padNames[i] }); };
+        ch.onopen = () => { };
         ch.onmessage = ev => fromPcData(ev.data);
       } else {
         dcFast = ch;
@@ -223,6 +224,16 @@ const SV = (() => {
   }
 
   function drawOverlay() {
+    if (nativeOn && nst) {
+      $('#overlay').innerHTML =
+        `<div class="lat">${nst.dec.toFixed(1)} ms</div>` +
+        `<div>da chegada do quadro até a tela (decodificação nativa)</div>` +
+        `<div><b>${nst.w}×${nst.h}</b> · <b>${Math.round(nst.fps)}</b> fps na tela · <b>${Math.round(nst.rfps)}</b> chegando · <b>${nst.mbps.toFixed(1)}</b> Mbps</div>` +
+        `<div>decodificador <b>${nst.decoder}</b></div>` +
+        `<div class="tip">O atraso total aparece no PC. Menu ou Info esconde isto.</div>` +
+        (LOGS.length ? `<div class="logs">${LOGS.slice(-4).map(l => l.replace(/[<&]/g, '')).join('<br>')}</div>` : '');
+      return;
+    }
     const s = lastStats || {};
     const lat = (s.jb || 0) + (s.dec || 0) + (s.rtt || 0) / 2;
     const dec = s.decoder ? (s.hw === false ? 'processador' : 'chip de vídeo') : '…';
@@ -304,12 +315,31 @@ const SV = (() => {
   }
   function updateProgress(p) { updateStatus(p >= 100 ? 'instalando' : 'baixando', p, ''); }
   function updateFailed(e) { updateStatus('erro', 0, e); }
+  // ---------- vídeo nativo (o Kotlin desenha por baixo da página) ----------
+  let nativeOn = false, nst = null;
+  function nativeVideo(on) {
+    nativeOn = on;
+    document.body.classList.toggle('native', on);
+    document.documentElement.style.background = on ? 'transparent' : '';
+    if (on) {
+      playing = true;
+      $('#idle').classList.add('hidden');
+      if (overlayOn) $('#overlay').classList.remove('hidden');
+      msg('Modo Jogo nativo' + (pcName ? ' · ' + pcName : ''));
+    } else if (!pc) {
+      showIdle();
+    }
+  }
+  function nativeStats(j) { nst = j; if (overlayOn && nativeOn) drawOverlay(); }
+
   function backgrounded() { if (playing || pc) stop(true); }
   function refresh() { refreshInfo(); }
 
   // ---------- controle e mouse ----------
-  function sendFast(m) { if (dcFast && dcFast.readyState === 'open') { try { dcFast.send(JSON.stringify(m)); } catch { } } }
-  function sendRel(m) { if (dcRel && dcRel.readyState === 'open') { try { dcRel.send(JSON.stringify(m)); } catch { } } }
+  // Mouse, cliques e teclas vão pela conexão de controle (TCP direto pro PC): não caem quando o
+  // vídeo renegocia e não dependem do canal de dados do WebRTC.
+  function sendFast(m) { send(m); }
+  function sendRel(m) { send(m); }
 
   function fromPcData(d) {
     let m; try { m = JSON.parse(d); } catch { return; }
@@ -321,17 +351,14 @@ const SV = (() => {
     padState[i] = [i, b, lx, ly, rx, ry, lt, rt];
     sendFast({ t: 'p', v: padState[i] });
   }
-  // O canal rápido pode perder pacote: reenvia o estado de vez em quando pra nada ficar "preso".
-  setInterval(() => { for (const i in padState) sendFast({ t: 'p', v: padState[i] }); }, 100);
 
+  // (O Kotlin já avisou o PC direto; aqui é só o aviso na tela.)
   function padConnected(i, name) {
     padNames[i] = name;
     msg('Controle ' + (i + 1) + ' conectado: ' + name);
-    sendRel({ t: 'padname', i, name });
   }
   function padOff(i) {
     delete padNames[i]; delete padState[i];
-    sendRel({ t: 'px', i });
     msg('Controle ' + (i + 1) + ' desconectado');
   }
 
@@ -408,5 +435,5 @@ const SV = (() => {
   refreshInfo();
   setInterval(() => { if (!playing) refreshInfo(); }, 5000);
 
-  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, updateStatus, backgrounded, refresh, pad, padConnected, padOff, rk };
+  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, updateStatus, backgrounded, refresh, pad, padConnected, padOff, rk, nativeVideo, nativeStats, log };
 })();
