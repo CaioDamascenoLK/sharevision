@@ -209,7 +209,8 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
                         outThread?.interrupt()
                         try { codec?.stop(); codec?.release() } catch (_: Exception) { }
                         videoW = w; videoH = h
-                        fit(w, h)
+                        // (Sem redimensionar a tela de vídeo aqui: mudar o tamanho com o decodificador
+                        // ligado faz a TV recriar a superfície e o decodificador cai.)
                         val c = createCodec(w, h, surfaceView.holder.surface)
                         codec = c
                         outThread = Thread({ drain(c, s) }, "sv-video-out").also { it.start() }
@@ -241,8 +242,8 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
 
     private fun feed(c: MediaCodec?, data: ByteArray, flags: Int, now: Long) {
         c ?: return
-        val idx = c.dequeueInputBuffer(50_000)
-        if (idx < 0) return // decodificador entupido: descarta (raro)
+        val idx = c.dequeueInputBuffer(250_000)
+        if (idx < 0) return // decodificador entupido por 1/4 s: descarta
         val buf = c.getInputBuffer(idx) ?: return
         buf.clear()
         buf.put(data)

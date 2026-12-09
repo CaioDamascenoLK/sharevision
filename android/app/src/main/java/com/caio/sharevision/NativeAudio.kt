@@ -26,7 +26,7 @@ class NativeAudio(private val act: MainActivity) {
         const val PORT = 47814
         const val RATE = 48000
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
-        const val MAX_ATRASO_MS = 50 // passou disso, pula pra alcançar
+        const val MAX_ATRASO_MS = 60 // além do buffer da TV: passou disso, pula pra alcançar
     }
 
     @Volatile private var running = false
@@ -95,7 +95,10 @@ class NativeAudio(private val act: MainActivity) {
             act.toJs("SV.log(" + JSONObject.quote("som nativo: tocando (buffer ${t.bufferSizeInFrames * 1000 / RATE} ms)") + ")")
             var written = 0L // quadros de som escritos no AudioTrack
             var pulos = 0
-            val maxFrames = RATE * MAX_ATRASO_MS / 1000
+            // O buffer do próprio AudioTrack é o mínimo que a TV aceita (nessa TV, 144 ms): ele não conta
+            // como atraso. Só pula quando o que está esperando passa disso + a folga.
+            val bufFrames = t.bufferSizeInFrames
+            val maxFrames = bufFrames + RATE * MAX_ATRASO_MS / 1000
             while (running && conn === s) {
                 val len = inp.readInt()
                 inp.readUnsignedByte()
@@ -106,7 +109,7 @@ class NativeAudio(private val act: MainActivity) {
                 val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
                 if (naFila > maxFrames) {
                     pulos++
-                    if (pulos % 50 == 1) act.toJs("SV.log(" + JSONObject.quote("som nativo: estava ${naFila * 1000 / RATE} ms atrasado, pulando pra alcançar") + ")")
+                    if (pulos % 100 == 1) act.toJs("SV.log(" + JSONObject.quote("som nativo: ${(naFila - bufFrames) * 1000 / RATE} ms além do buffer, pulando pra alcançar") + ")")
                     continue
                 }
                 t.write(data, 0, len)

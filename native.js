@@ -76,7 +76,7 @@ class FlvFrames {
 function encoders(q) {
   const br = Math.round(q.br / 1000) + 'k';
   const buf = Math.round(q.br / q.fps * 2 / 1000) + 'k'; // ~2 quadros de folga: quadros de tamanho parecido, sem picos
-  const comum = ['-g', String(q.fps * 5), '-bf', '0'];
+  const comum = ['-g', String(q.fps * 2), '-bf', '0']; // quadro-chave a cada 2 s: se algo se perder, a imagem se recupera rápido
   const nvenc = ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-delay', '0',
     '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', buf, '-profile:v', 'high', '-forced-idr', '1', ...comum];
   const amf = ['-c:v', 'h264_amf', '-usage', 'ultralowlatency', '-quality', 'speed', '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', buf, ...comum];
@@ -301,10 +301,10 @@ class NativeStream extends EventEmitter {
     const q = this.sock ? this.sock.writableLength : 0;
     out.queue = q;
     // Rede não dá conta da banda: quadros acumulando pra sair do PC. Baixa a banda e recomeça o FFmpeg.
-    const limite = Math.max(150000, this.br / 8 / this.opts.q.fps * 4);
+    const limite = Math.max(300000, this.br / 8 / this.opts.q.fps * 8);
     if (q > limite) {
       if (!this.queueSince) this.queueSince = now;
-      if (now - this.queueSince > 1500 && this.br > 3e6) {
+      if (now - this.queueSince > 2500 && this.br > 3e6) {
         this.br = Math.round(this.br * 0.7);
         this.queueSince = 0;
         this.emit('log', 'vídeo nativo: a rede não estava dando conta, baixei pra ' + (this.br / 1e6).toFixed(1) + ' Mbps');

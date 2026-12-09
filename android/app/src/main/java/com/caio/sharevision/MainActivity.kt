@@ -176,9 +176,10 @@ class MainActivity : Activity() {
     // Vídeo nativo começou/parou. A página (tela de espera) fica por cima do vídeo e o JavaScript
     // dela pode estar travado pelo WebRTC por uns segundos: esconde a página na hora e só mostra
     // de novo quando ela já tiver se ajeitado pro modo nativo.
+    // (Não dá pra esconder a WebView aqui: com ela invisível, a TV para de rodar a página até
+    // alguém apertar um botão, e aí tudo trava junto.)
     fun nativePage(on: Boolean) {
-        if (on) web.alpha = 0f
-        web.evaluateJavascript("SV.nativeVideo($on)") { web.alpha = 1f }
+        web.evaluateJavascript("SV.nativeVideo($on)", null)
     }
 
     // Manda uma linha JSON pro PC pela conexão de controle (a mesma da sinalização).
@@ -466,10 +467,15 @@ class MainActivity : Activity() {
 
     // Controle de PlayStation aparece pro Android como 3 aparelhos: o controle, o touchpad e os
     // sensores de movimento. Só o primeiro é o controle de verdade.
-    private fun isRealPad(dev: InputDevice): Boolean {
-        if (dev.isVirtual) return false
+    // Só touchpad/sensor que NÃO tem analógico fica de fora (o controle paralelo de PS junta tudo
+    // num aparelho só chamado "Wireless Controller Touchpad", com analógico e tudo).
+    private fun soTouchpad(dev: InputDevice): Boolean {
         val n = (dev.name ?: "").lowercase()
-        if ("touchpad" in n || "motion" in n || "sensor" in n) return false
+        return ("touchpad" in n || "motion" in n || "sensor" in n) && !hasJoystick(dev)
+    }
+
+    private fun isRealPad(dev: InputDevice): Boolean {
+        if (dev.isVirtual || soTouchpad(dev)) return false
         return (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || hasJoystick(dev)
     }
 
@@ -483,9 +489,7 @@ class MainActivity : Activity() {
     }
 
     private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
-        if (dev.isVirtual) return false
-        val n = (dev.name ?: "").lowercase()
-        if ("touchpad" in n || "motion" in n || "sensor" in n) return false
+        if (dev.isVirtual || soTouchpad(dev)) return false
         // Botão de controle de videogame (A, B, X, Y, L1, Start...) é sempre controle, venha de onde vier.
         if (KeyEvent.isGamepadButton(e.keyCode)) return true
         if (!isRealPad(dev)) return false
