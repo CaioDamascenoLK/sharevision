@@ -38,6 +38,32 @@ public static class SvHelper {
     [DllImport("user32.dll", SetLastError = true)]
     static extern uint SendInput(uint n, INPUT[] inputs, int size);
 
+    // Windows 11 deixa "econômico" (EcoQoS) e ignora o pedido de timer preciso de todo processo
+    // cuja janela está minimizada. Pra transmissão isso vira som picotado e vídeo pior.
+    [StructLayout(LayoutKind.Sequential)]
+    struct PPT { public uint Version; public uint ControlMask; public uint StateMask; }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint acc, bool inh, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetProcessInformation(IntPtr h, int cls, ref PPT info, int size);
+    [DllImport("kernel32.dll")]
+    static extern bool SetPriorityClass(IntPtr h, uint cls);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+    static void SemEconomia(string[] p, bool alta) {
+        int ok = 0;
+        for (int i = 1; i < p.Length; i++) {
+            int pid; if (!int.TryParse(p[i], out pid)) continue;
+            IntPtr h = OpenProcess(0x0200, false, pid); // PROCESS_SET_INFORMATION
+            if (h == IntPtr.Zero) continue;
+            PPT t = new PPT(); t.Version = 1; t.ControlMask = 0x1 | 0x4; t.StateMask = 0; // velocidade + timer: nunca economizar
+            if (SetProcessInformation(h, 4, ref t, Marshal.SizeOf(typeof(PPT)))) ok++;
+            if (alta) SetPriorityClass(h, 0x8000); // ABOVE_NORMAL
+            CloseHandle(h);
+        }
+        Say("PTOK " + ok);
+    }
+
     static readonly object outLock = new object();
     static void Say(string s) { lock (outLock) { Console.Out.WriteLine(s); Console.Out.Flush(); } }
 
@@ -280,6 +306,8 @@ public static class SvHelper {
                     case "VS": Virtual(); break;
                     case "VA": Ligar(p[1], int.Parse(p[2]), int.Parse(p[3]), int.Parse(p[4])); break;
                     case "VX": Desligar(p[1]); break;
+                    case "PT": SemEconomia(p, false); break;
+                    case "PA": SemEconomia(p, true); break;
                     case "Q": return;
                 }
             } catch (Exception e) {

@@ -193,7 +193,24 @@ function getNativo() {
   });
   nativo.on('stats', st => send('native', { kind: 'stats', ...st }));
   nativo.on('log', m => send('native', { kind: 'log', m }));
+  setInterval(semEconomia, 4000);
   return nativo;
+}
+// Com a janela minimizada o Windows 11 põe o app em "modo econômico" (EcoQoS e timer impreciso):
+// o som chega aos trancos na TV e o vídeo piora. Enquanto transmite, pede pro Windows não fazer isso
+// com nenhum processo do ShareVision nem com o FFmpeg (que ainda ganha prioridade um pouco mais alta).
+let pidsEco = '', ecoAvisado = false;
+function semEconomia() {
+  if (process.platform !== 'win32' || !helper || !nativo || !nativo.active) { pidsEco = ''; return; }
+  const app_ = app.getAppMetrics().map(m => m.pid).filter(Boolean);
+  const ff = nativo.ff && nativo.ff.pid ? [nativo.ff.pid] : [];
+  const chave = app_.join(',') + '|' + ff.join(',');
+  if (chave === pidsEco) return;
+  pidsEco = chave;
+  helperAsk('PT ' + [process.pid, ...app_].join(' '), /^PTOK/).then(r => {
+    if (!ecoAvisado && r) { ecoAvisado = true; send('native', { kind: 'log', m: 'modo econômico do Windows desligado pro ShareVision (' + String(r[0]).slice(5) + ' processos)' }); }
+  }).catch(() => {});
+  if (ff.length) helperSend('PA ' + ff.join(' '));
 }
 // Telas como a placa de vídeo vê: [{a, o, nome, x, y, x2, y2}]
 async function telasDxgi() {
