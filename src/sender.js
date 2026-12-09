@@ -118,6 +118,16 @@ class Sender {
     const sess = this.session = Date.now() % 1e9;
     const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     pc.onicecandidate = e => { if (e.candidate && pc === this.pc) this.send({ t: 'ice', s: sess, c: e.candidate.toJSON() }); };
+    pc.oniceconnectionstatechange = () => {
+      if (pc !== this.pc) return;
+      this.log('ice: ' + pc.iceConnectionState);
+      clearTimeout(this.iceTimer);
+      if (pc.iceConnectionState === 'checking') {
+        this.iceTimer = setTimeout(() => {
+          if (pc === this.pc && pc.iceConnectionState === 'checking') this.log('PC e TV ainda não se acharam pela rede (firewall? rede de convidados? TV no cabo e PC no Wi-Fi isolado?)');
+        }, 6000);
+      }
+    };
     pc.onconnectionstatechange = () => {
       if (pc !== this.pc) return;
       this.onState(pc.connectionState);
@@ -168,6 +178,8 @@ class Sender {
       sdp = mexerFmtp(sdp, /^(H264|VP8|VP9|AV1)$/i, { 'x-google-start-bitrate': Math.round(kb * 0.6), 'x-google-min-bitrate': 1000, 'x-google-max-bitrate': kb });
       await pc.setRemoteDescription({ type: 'answer', sdp });
     } else if (m.t === 'ice' && m.c) {
+      const p = String(m.c.candidate || '').split(' ');
+      if (p.length > 7) this.log('candidato da TV: ' + p[7] + ' ' + p[2] + ' ' + p[4] + ':' + p[5]);
       try { await pc.addIceCandidate(m.c); } catch (e) { this.log('ICE: ' + e.message); }
     } else if (m.t === 'log') {
       this.log('TV: ' + m.m);

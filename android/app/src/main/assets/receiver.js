@@ -60,6 +60,16 @@ const SV = (() => {
     if (overlayOn) $('#overlay').classList.remove('hidden');
   }
 
+  function trocarLocal(cand) {
+    if (!cand || !info.ip) return null;
+    const m = cand.match(/ ([0-9a-f-]+\.local) /i);
+    return m ? cand.replace(m[1], info.ip) : null;
+  }
+  function resumo(cand) {
+    const p = (cand || '').split(' ');
+    return (p[7] || '?') + ' ' + (p[2] || '') + ' ' + (p[4] || '?') + ':' + (p[5] || '?');
+  }
+
   // Pede som estéreo de qualidade em vez do padrão de chamada de voz.
   function stereo(sdp) {
     const lines = sdp.split('\r\n');
@@ -95,7 +105,17 @@ const SV = (() => {
     if (!eraAoVivo) setReady('Conectando com ' + (pcName || 'o PC') + '…', true);
     log('nova negociação ' + sess);
     const p = pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
-    p.onicecandidate = e => { if (e.candidate && p === pc) send({ t: 'ice', s: sess, c: e.candidate.toJSON() }); };
+    p.onicecandidate = e => {
+      if (!e.candidate || p !== pc) return;
+      const c = e.candidate.toJSON();
+      send({ t: 'ice', s: sess, c });
+      // O Chrome esconde o IP da TV atrás de um nome "xxxx.local", que muita rede não deixa o PC descobrir.
+      // A TV sabe o próprio IP, então manda também uma cópia com o IP de verdade.
+      const real = trocarLocal(c.candidate);
+      if (real) { send({ t: 'ice', s: sess, c: { ...c, candidate: real } }); log('candidato da TV: ' + resumo(real) + ' (era .local)'); }
+      else log('candidato da TV: ' + resumo(c.candidate));
+    };
+    p.oniceconnectionstatechange = () => { if (p === pc) log('ice: ' + p.iceConnectionState); };
     p.ontrack = e => {
       // Sem fila: mostra cada quadro assim que dá pra decodificar.
       try { e.receiver.jitterBufferTarget = 0; } catch { }
@@ -136,9 +156,17 @@ const SV = (() => {
     if (p !== pc) return;
     const ans = await p.createAnswer();
     ans.sdp = stereo(ans.sdp);
+    refreshInfo();
     await p.setLocalDescription(ans);
     if (p !== pc) return;
-    send({ t: 'answer', s: sess, sdp: p.localDescription.sdp });
+    // Mesma troca do nome .local pelo IP nos candidatos que já vieram dentro da resposta.
+    const sdp = p.localDescription.sdp.split('\r\n').map(l => {
+      if (!l.startsWith('a=candidate:')) return l;
+      const real = trocarLocal(l.slice(2));
+      return real ? l + '\r\na=' + real : l;
+    }).join('\r\n');
+    send({ t: 'answer', s: sess, sdp });
+    log('resposta enviada; IP desta TV: ' + (info.ip || 'desconhecido'));
     statsTimer = setInterval(stats, 1000);
   }
 
