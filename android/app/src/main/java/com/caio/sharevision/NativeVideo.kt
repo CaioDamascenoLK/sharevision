@@ -1,6 +1,8 @@
 package com.caio.sharevision
 
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
@@ -29,12 +31,15 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
 
     companion object {
         const val PORT = 47813
+        // Combinação (decodificador + ajustes) que funcionou nesta TV: as próximas conexões começam por ela.
+        @Volatile var bom: Pair<String, Int>? = null
     }
 
     @Volatile private var running = false
     @Volatile private var conn: Socket? = null
     private var server: ServerSocket? = null
     @Volatile private var surfaceReady = CountDownLatch(1)
+    private val lock = Object()
 
     // estatísticas
     private val chegada = ConcurrentHashMap<Long, Long>() // pts -> quando chegou (ns)
@@ -107,12 +112,16 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
         }
     }
 
-    private fun lowLatencyFormat(w: Int, h: Int, withVendor: Boolean): MediaFormat {
+    // Nível dos ajustes de baixa latência: 2 = tudo (Android + chaves de cada fabricante),
+    // 1 = só o do Android, 0 = nenhum (decodificador no modo normal).
+    private fun format(w: Int, h: Int, nivel: Int): MediaFormat {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
-        if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        if (Build.VERSION.SDK_INT >= 23) f.setInteger(MediaFormat.KEY_PRIORITY, 0) // tempo real
-        if (withVendor) {
-            // Chaves de baixa latência de cada fabricante de chip (as que não existem são ignoradas).
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
+        if (nivel >= 1) {
+            if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (Build.VERSION.SDK_INT >= 23) f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        }
+        if (nivel >= 2) {
             f.setInteger("vendor.low-latency.enable", 1)
             f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
@@ -122,25 +131,56 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
         return f
     }
 
-    private fun createCodec(w: Int, h: Int, surface: android.view.Surface): MediaCodec {
-        var last: Exception? = null
-        for (vendor in listOf(true, false)) {
-            val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            try {
-                val f = lowLatencyFormat(w, h, vendor)
-                c.configure(f, surface, null, 0)
-                c.start()
-                decoderName = c.name
-                return c
-            } catch (e: Exception) {
-                last = e
-                try { c.release() } catch (_: Exception) { }
+    // Decodificadores H.264 desta TV: os de hardware primeiro, sem os "seguros" (DRM) e sem Dolby Vision.
+    private fun decoders(): List<String> {
+        val out = ArrayList<String>()
+        val soft = ArrayList<String>()
+        try {
+            for (ci in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (ci.isEncoder) continue
+                if (ci.supportedTypes.none { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) }) continue
+                val n = ci.name
+                if (n.endsWith(".secure") || "dolby" in n.lowercase()) continue
+                val software = if (Build.VERSION.SDK_INT >= 29) ci.isSoftwareOnly else (n.startsWith("OMX.google.") || n.startsWith("c2.android."))
+                if (software) soft.add(n) else out.add(n)
             }
-        }
-        throw last ?: IllegalStateException("decodificador")
+        } catch (_: Exception) { }
+        out.addAll(soft)
+        return out
     }
 
-    private fun play(s: Socket) {
+    private fun createCodec(w: Int, h: Int, surface: android.view.Surface): MediaCodec {
+        val tentativas = ArrayList<Pair<String, Int>>()
+        bom?.let { tentativas.add(it) }
+        for (d in decoders()) for (nivel in listOf(2, 1, 0)) { val t = Pair(d, nivel); if (t != bom) tentativas.add(t) }
+        val erros = ArrayList<String>()
+        for ((nome, nivel) in tentativas) {
+            var c: MediaCodec? = null
+            try {
+                c = MediaCodec.createByCodecName(nome)
+                c.configure(format(w, h, nivel), surface, null, 0)
+                c.start()
+                decoderName = nome + (if (nivel == 2) " (baixa latência)" else if (nivel == 1) " (baixa latência do Android)" else " (normal)")
+                if (bom != Pair(nome, nivel)) {
+                    bom = Pair(nome, nivel)
+                    if (erros.isNotEmpty()) act.toJs("SV.log(" + JSONObject.quote("vídeo nativo: funcionou com $decoderName depois de ${erros.size} tentativa(s)") + ")")
+                }
+                return c
+            } catch (e: Exception) {
+                val info = if (e is MediaCodec.CodecException) " ${e.diagnosticInfo}" else ""
+                erros.add("$nome/$nivel: ${e.javaClass.simpleName} ${e.message}$info")
+                try { c?.release() } catch (_: Exception) { }
+                Thread.sleep(60) // dá tempo do chip liberar o decodificador
+            }
+        }
+        act.toJs("SV.log(" + JSONObject.quote("vídeo nativo: nenhum decodificador ligou. " + erros.take(4).joinToString(" | ")) + ")")
+        throw IllegalStateException("nenhum decodificador H.264 ligou")
+    }
+
+    // Uma conexão por vez: a próxima só liga o decodificador depois que a anterior soltou o dela.
+    private fun play(s: Socket) = synchronized(lock) { playLocked(s) }
+
+    private fun playLocked(s: Socket) {
         var codec: MediaCodec? = null
         var outThread: Thread? = null
         try {
@@ -149,6 +189,8 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
             val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 256 * 1024))
             show(true)
             if (!surfaceReady.await(3, TimeUnit.SECONDS)) throw IllegalStateException("tela não ficou pronta")
+            var espera = 0
+            while (!surfaceView.holder.surface.isValid && espera < 30) { Thread.sleep(50); espera++ }
             var config: ByteArray? = null
             received = 0; decoded = 0; bytes = 0
             while (running && conn === s) {
@@ -171,7 +213,7 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
                         val c = createCodec(w, h, surfaceView.holder.surface)
                         codec = c
                         outThread = Thread({ drain(c, s) }, "sv-video-out").also { it.start() }
-                        act.toJs("SV.log(" + JSONObject.quote("vídeo nativo: $w×$h, decodificador ${c.name}") + ")")
+                        act.toJs("SV.log(" + JSONObject.quote("vídeo nativo: $w×$h, decodificador $decoderName") + ")")
                     }
                     feed(codec, data, MediaCodec.BUFFER_FLAG_CODEC_CONFIG, now)
                     continue
