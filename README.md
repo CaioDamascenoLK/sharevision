@@ -12,6 +12,7 @@
 - **Whole screen or a single window**, switchable while streaming
 - **PC sound on the TV**, optionally muting the PC
 - **Low latency**: WebRTC with H.264 encoded by your GPU and decoded by the TV's video chip. The PC app shows the estimated screen-to-screen delay live.
+- **Game mode**: 1080p60 tuned for the lowest delay. The TV switches to its own game mode (ALLM), Wi-Fi power saving is turned off on the TV, and video never waits for audio sync.
 - **Quality presets**: Smooth (1080p60), Sharp (up to 1440p for text), Light (720p for weak Wi-Fi), Max (up to 4K60)
 - **Reconnects by itself** if the TV drops
 - **Both apps update themselves** from GitHub Releases
@@ -31,6 +32,8 @@ github.com/CaioDamascenoLK/sharevision/releases/latest/download/ShareVision-TV.a
 After that, the TV app warns you when there's a new version: press OK to update.
 
 For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
+
+**For gaming:** pick the **Game** preset, run the game in **borderless fullscreen** (exclusive fullscreen sometimes captures as black) and plug the controller into the PC.
 
 ## On the TV remote
 

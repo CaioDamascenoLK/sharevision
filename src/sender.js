@@ -3,6 +3,7 @@
 // (O teste automático usa este mesmo arquivo num Chrome comum.)
 
 const QUALIDADES = {
+  jogo: { nome: 'Jogo', desc: '1080p a 60 fps com o mínimo de atraso: banda alta, nada de fila. Pede PC no cabo e TV no 5 GHz.', w: 1920, h: 1080, fps: 60, br: 25e6, hint: 'motion' },
   fluido: { nome: 'Fluido', desc: '1080p a 60 fps. Vídeos e jogos.', w: 1920, h: 1080, fps: 60, br: 16e6, hint: 'motion' },
   nitido: { nome: 'Nítido', desc: 'Até 1440p a 30 fps. Texto e código lisinhos.', w: 2560, h: 1440, fps: 30, br: 14e6, hint: 'detail' },
   leve: { nome: 'Leve', desc: '720p a 30 fps. Wi-Fi fraco ou 2.4 GHz.', w: 1280, h: 720, fps: 30, br: 4e6, hint: 'motion' },
@@ -48,7 +49,7 @@ class Sender {
   constructor({ send, onState, onStats, log }) {
     this.send = send; this.onState = onState || (() => { }); this.onStats = onStats || (() => { });
     this.log = log || (() => { });
-    this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.tvStats = null; this.prev = null; this.timer = null;
+    this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.session = 0; this.tvStats = null; this.prev = null; this.timer = null;
   }
 
   async start(stream, quality, codec, tvSize) {
@@ -62,25 +63,28 @@ class Sender {
       v.contentHint = this.q.hint;
       try { await v.applyConstraints({ width: { max: this.q.w }, height: { max: this.q.h }, frameRate: { max: this.q.fps } }); } catch (e) { this.log('Não deu pra ajustar a captura: ' + e.message); }
     }
+    const sess = this.session = Date.now() % 1e9;
     const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
-    pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'ice', c: e.candidate.toJSON() }); };
+    pc.onicecandidate = e => { if (e.candidate && pc === this.pc) this.send({ t: 'ice', s: sess, c: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
       if (pc !== this.pc) return;
       this.onState(pc.connectionState);
       if (pc.connectionState === 'connected') this.ajustarEnvio();
     };
+    // Vídeo e som em "streams" separados de propósito: assim a TV não segura a imagem esperando
+    // sincronizar com o buffer do som (lip sync), e o vídeo aparece o mais rápido possível.
     if (v) {
-      const tr = pc.addTransceiver(v, { direction: 'sendonly', streams: [stream] });
+      const tr = pc.addTransceiver(v, { direction: 'sendonly', streams: [new MediaStream([v])] });
       preferirCodec(tr, codec || 'auto');
     }
-    if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [stream] });
+    if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [new MediaStream([a])] });
     // Canal pra medir o tempo de ida e volta e, na v0.2, receber o controle remoto.
     this.dc = pc.createDataChannel('sv', { ordered: false, maxRetransmits: 0 });
     this.dc.onmessage = e => this.onData(e.data);
     const offer = await pc.createOffer();
     offer.sdp = mexerFmtp(offer.sdp, /^opus$/i, { 'sprop-stereo': 1, stereo: 1, maxaveragebitrate: 256000, usedtx: 0 });
     await pc.setLocalDescription(offer);
-    this.send({ t: 'offer', sdp: pc.localDescription.sdp, q: { w: this.q.w, h: this.q.h, fps: this.q.fps } });
+    this.send({ t: 'offer', s: sess, sdp: pc.localDescription.sdp, q: { w: this.q.w, h: this.q.h, fps: this.q.fps } });
     clearInterval(this.timer);
     this.timer = setInterval(() => this.medir(), 1000);
   }
@@ -88,6 +92,8 @@ class Sender {
   async handle(m) {
     const pc = this.pc;
     if (!pc) return;
+    // Resposta atrasada de uma negociação antiga: ignora.
+    if ((m.t === 'answer' || m.t === 'ice') && m.s != null && m.s !== this.session) return;
     if (m.t === 'answer') {
       let sdp = mexerFmtp(m.sdp, /^opus$/i, { stereo: 1, 'sprop-stereo': 1, maxaveragebitrate: 256000 });
       // Começa já com bitrate alto em vez de subir devagarinho a partir de 300 kbps.
@@ -96,6 +102,8 @@ class Sender {
       await pc.setRemoteDescription({ type: 'answer', sdp });
     } else if (m.t === 'ice' && m.c) {
       try { await pc.addIceCandidate(m.c); } catch (e) { this.log('ICE: ' + e.message); }
+    } else if (m.t === 'log') {
+      this.log('TV: ' + m.m);
     } else if (m.t === 'stats') {
       this.tvStats = { ...m, at: Date.now() };
     }

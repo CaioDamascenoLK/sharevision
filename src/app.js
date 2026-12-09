@@ -118,7 +118,8 @@ function vigiarFim(stream) {
 async function castTo(tv) {
   if (cast) await stopCast(true);
   if (!selSrc) { toast('Escolha uma tela ou janela primeiro.'); return; }
-  cast = { tv, phase: 'conectando', userStop: false };
+  cast = { tv, phase: 'conectando', userStop: false, linked: false };
+  registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')');
   renderTvs();
   try {
     cast.stream = await capturar(true);
@@ -133,29 +134,43 @@ async function castTo(tv) {
   }
 }
 
+// Liga o TCP com a TV (uma vez por transmissão) e negocia o WebRTC por cima dele.
 async function conectar() {
   const c = cast;
-  await sv.connect(c.tv.id);
-  if (cast !== c) return;
+  if (!c.linked) {
+    await sv.connect(c.tv.id);
+    if (cast !== c) return;
+    c.linked = true;
+  }
+  await negociar();
+}
+
+async function negociar() {
+  const c = cast;
+  if (!c) return;
   c.sender = c.sender || new Sender({
     send: m => sv.sigSend(m),
     onState: st => {
       if (cast !== c) return;
-      if (st === 'connected') { c.phase = 'ao-vivo'; sv.casting({ on: true, label: c.tv.name }); renderTvs(); }
-      if (st === 'failed') { sv.sigClose(); perdeu(); }
+      registro('conexão: ' + st);
+      if (st === 'connected') { c.falhas = 0; c.phase = 'ao-vivo'; sv.casting({ on: true, label: c.tv.name }); renderTvs(); }
+      if (st === 'failed') perdeu();
     },
     onStats: renderStats,
-    log: m => console.log('[sender]', m),
+    log: registro,
   });
   const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
   await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h });
 }
 
 function perdeu() {
-  if (!cast || cast.userStop) return;
+  if (!cast || cast.userStop || cast.phase === 'reconectando') return;
   if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
   if (cast.sender) cast.sender.stopPeer();
   cast.phase = 'reconectando';
+  cast.falhas = (cast.falhas || 0) + 1;
+  // Depois de algumas tentativas pelo mesmo TCP, derruba e liga de novo do zero.
+  if (cast.falhas > 2 && cast.linked) { cast.linked = false; sv.sigClose(); }
   renderTvs();
   clearTimeout(retryTimer);
   const tentar = async () => {
@@ -163,11 +178,20 @@ function perdeu() {
     const tv = tvs.find(t => t.id === cast.tv.id);
     if (tv) {
       cast.tv = tv;
-      try { await conectar(); return; } catch { }
+      try { await conectar(); return; } catch (e) { registro('reconectar: ' + e.message); cast && (cast.linked = false); }
     }
     retryTimer = setTimeout(tentar, 2500);
   };
-  retryTimer = setTimeout(tentar, 1500);
+  retryTimer = setTimeout(tentar, 1200);
+}
+
+const LOGS = [];
+function registro(m) {
+  console.log('[sv]', m);
+  LOGS.push(new Date().toTimeString().slice(0, 8) + '  ' + m);
+  if (LOGS.length > 60) LOGS.shift();
+  const box = $('#log');
+  if (box) { box.textContent = LOGS.join('\n'); box.scrollTop = box.scrollHeight; }
 }
 
 async function stopCast(byUser) {
@@ -176,6 +200,7 @@ async function stopCast(byUser) {
   const c = cast;
   c.userStop = !!byUser;
   cast = null;
+  registro('transmissão parada');
   if (c.sender) c.sender.stop(); else if (c.stream) c.stream.getTracks().forEach(t => t.stop());
   sv.sigClose();
   sv.casting({ on: false });
@@ -185,10 +210,28 @@ async function stopCast(byUser) {
   renderTvs();
 }
 
-// Quando muda qualidade ou codec no meio da transmissão, renegocia com o mesmo vídeo.
+// Quando muda qualidade ou codec no meio da transmissão, renegocia com o mesmo vídeo
+// pela mesma conexão com a TV (sem desligar e ligar de novo).
 async function reiniciarPeer() {
   if (!cast || !cast.sender || cast.phase === 'conectando') return;
+  registro('renegociando (' + cfg.quality + ', ' + cfg.codec + ')');
   try { await conectar(); } catch (e) { toast(e.message); }
+}
+
+// Som mudou: captura de novo (o modo do som é escolhido na captura) e renegocia.
+async function recapturar() {
+  if (!cast || cast.phase === 'conectando') return;
+  const c = cast;
+  try {
+    const novo = await capturar(true);
+    if (cast !== c) { novo.getTracks().forEach(t => t.stop()); return; }
+    const velho = c.stream;
+    c.stream = novo;
+    vigiarFim(novo);
+    $('#preview').srcObject = novo;
+    velho.getTracks().forEach(t => t.stop());
+    await conectar();
+  } catch (e) { toast('Não deu pra trocar o som: ' + e.message); }
 }
 
 // ---------- estatísticas ----------
@@ -233,7 +276,7 @@ function renderAudio() {
     b.classList.toggle('on', b.dataset.v === cfg.audio);
     b.onclick = async () => {
       cfg = await sv.setCfg({ audio: b.dataset.v }); renderAudio();
-      if (cast) { const tv = cast.tv; await stopCast(true); castTo(tv); }
+      recapturar();
     };
   });
   $('#audioDesc').textContent = platform === 'win32' ? AUDIO_DESC[cfg.audio] : 'O som do PC só pode ser capturado no Windows.';
@@ -285,9 +328,10 @@ function renderUpdate(u) {
   sv.onSig(m => {
     if (!cast) return;
     if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
+    if (m.t === 'failed') { registro('a TV disse que a conexão falhou'); perdeu(); return; }
     if (cast.sender) cast.sender.handle(m);
   });
-  sv.onSigClosed(() => { if (cast && !cast.userStop) perdeu(); });
+  sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
 

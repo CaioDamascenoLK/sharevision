@@ -5,10 +5,21 @@ const SV = (() => {
   const A = window.Android || { send() { }, info() { return '{}'; }, log() { }, installUpdate() { } };
   const $ = s => document.querySelector(s);
   const send = m => A.send(JSON.stringify(m));
-  const log = m => { try { A.log(String(m)); } catch { } console.log(m); };
+  const LOGS = [];
+  // Registro: vai pro logcat, pro PC (aparece em "Registro" no app do PC) e pro painel do OK.
+  const log = m => {
+    m = String(m);
+    LOGS.push(new Date().toTimeString().slice(0, 8) + ' ' + m); if (LOGS.length > 8) LOGS.shift();
+    try { A.log(m); } catch { }
+    try { A.send(JSON.stringify({ t: 'log', m })); } catch { }
+    console.log(m);
+  };
+  window.addEventListener('error', e => log('erro: ' + e.message));
+  window.addEventListener('unhandledrejection', e => log('erro: ' + (e.reason && e.reason.message || e.reason)));
 
   let info = {};
-  let pc = null, pcName = '', playing = false, statsTimer = null, prev = null, overlayOn = false, lastBack = 0, msgTimer = null;
+  let audioEl = null;
+  let pc = null, session = null, pcName = '', playing = false, statsTimer = null, prev = null, overlayOn = false, lastBack = 0, msgTimer = null;
   let update = null, updating = false, lastStats = null;
 
   function refreshInfo() {
@@ -59,35 +70,57 @@ const SV = (() => {
     clearInterval(statsTimer); statsTimer = null; prev = null;
     if (pc) { try { pc.close(); } catch { } }
     pc = null;
+    session = null;
+    if (audioEl) { audioEl.srcObject = null; audioEl.remove(); audioEl = null; }
     const v = $('#v');
-    v.srcObject = null;
+    if (v.srcObject) {
+      v.srcObject = null;
+      const novo = v.cloneNode(false);
+      v.replaceWith(novo);
+    }
   }
 
   async function onOffer(m) {
+    const eraAoVivo = playing;
     closePc();
-    setReady('Conectando com ' + (pcName || 'o PC') + '…', true);
+    session = m.s;
+    const sess = m.s;
+    if (!eraAoVivo) setReady('Conectando com ' + (pcName || 'o PC') + '…', true);
+    log('nova negociação ' + sess);
     const p = pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
-    p.onicecandidate = e => { if (e.candidate && p === pc) send({ t: 'ice', c: e.candidate.toJSON() }); };
+    p.onicecandidate = e => { if (e.candidate && p === pc) send({ t: 'ice', s: sess, c: e.candidate.toJSON() }); };
     p.ontrack = e => {
       // Sem fila: mostra cada quadro assim que dá pra decodificar.
       try { e.receiver.jitterBufferTarget = 0; } catch { }
       try { e.receiver.playoutDelayHint = 0; } catch { }
-      const v = $('#v');
-      const st = e.streams[0] || new MediaStream([e.track]);
-      if (v.srcObject !== st) v.srcObject = st;
-      v.play().catch(err => log('play: ' + err.message));
+      const st = new MediaStream([e.track]);
+      if (e.track.kind === 'video') {
+        const v = $('#v');
+        v.srcObject = st;
+        v.play().catch(err => log('play: ' + err.message));
+      } else {
+        // Som num elemento próprio: não fica preso à imagem.
+        if (audioEl) { audioEl.srcObject = null; audioEl.remove(); }
+        audioEl = document.createElement('audio');
+        audioEl.autoplay = true;
+        audioEl.srcObject = st;
+        document.body.appendChild(audioEl);
+        audioEl.play().catch(err => log('som: ' + err.message));
+      }
     };
     p.onconnectionstatechange = () => {
       if (p !== pc) return;
       log('conexão: ' + p.connectionState);
-      if (p.connectionState === 'connected') { showVideo(); msg('Transmitindo de ' + (pcName || 'PC')); }
-      if (p.connectionState === 'failed') { closePc(); showIdle(); msg('A conexão com o PC caiu.'); }
+      if (p.connectionState === 'connected') { const novo = !playing; showVideo(); if (novo) msg('Transmitindo de ' + (pcName || 'PC')); }
+      if (p.connectionState === 'failed') { closePc(); showIdle(); msg('A conexão com o PC caiu.'); send({ t: 'failed' }); }
     };
     await p.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+    if (p !== pc) return;
     const ans = await p.createAnswer();
     ans.sdp = stereo(ans.sdp);
     await p.setLocalDescription(ans);
-    send({ t: 'answer', sdp: p.localDescription.sdp });
+    if (p !== pc) return;
+    send({ t: 'answer', s: sess, sdp: p.localDescription.sdp });
     statsTimer = setInterval(stats, 1000);
   }
 
@@ -105,7 +138,7 @@ const SV = (() => {
       }
       if (s.type === 'candidate-pair' && (s.nominated || s.selected) && s.state === 'succeeded') now.rtt = (s.currentRoundTripTime || 0) * 1000;
     });
-    const out = { t: 'stats', fps: now.fps, w: now.w, h: now.h, lost: now.lost, decoder: now.decoder, hw: now.hw, rtt: now.rtt, freezes: now.freezes };
+    const out = { t: 'stats', s: session, fps: now.fps, w: now.w, h: now.h, lost: now.lost, decoder: now.decoder, hw: now.hw, rtt: now.rtt, freezes: now.freezes };
     if (prev && now.frames > prev.frames) {
       out.dec = ((now.dec - prev.dec) / (now.frames - prev.frames)) * 1000;
       if (now.jbn > prev.jbn) out.jb = ((now.jbd - prev.jbd) / (now.jbn - prev.jbn)) * 1000;
@@ -127,7 +160,8 @@ const SV = (() => {
       `<div><b>${s.w || '?'}×${s.h || '?'}</b> · <b>${Math.round(s.fps || 0)}</b> fps · <b>${s.mbps != null ? s.mbps.toFixed(1) : '…'}</b> Mbps</div>` +
       `<div>espera <b>${Math.round(s.jb || 0)}</b> ms · decodificação <b>${(s.dec || 0).toFixed(1)}</b> ms (${dec})</div>` +
       `<div>rede <b>${Math.round(s.rtt || 0)}</b> ms ida e volta · perdas <b>${s.lost || 0}</b></div>` +
-      `<div class="tip">O atraso total aparece no PC. OK esconde isto.</div>`;
+      `<div class="tip">O atraso total aparece no PC. OK esconde isto.</div>` +
+      (LOGS.length ? `<div class="logs">${LOGS.slice(-4).map(l => l.replace(/[<&]/g, '')).join('<br>')}</div>` : '');
   }
 
   function stop(byTv) {
@@ -144,10 +178,12 @@ const SV = (() => {
         pcName = m.pc || 'PC';
         refreshInfo();
         send({ t: 'hi', name: info.name, ver: info.ver, w: info.w, h: info.h });
-        setReady('Conectando com ' + pcName + '…', true);
+        if (!playing) setReady('Conectando com ' + pcName + '…', true);
         break;
       case 'offer': onOffer(m).catch(e => { log('offer: ' + e.message); msg('Erro ao conectar: ' + e.message, 5000); }); break;
-      case 'ice': if (pc && m.c) pc.addIceCandidate(m.c).catch(e => log('ice: ' + e.message)); break;
+      case 'ice':
+        if (pc && m.c && (m.s == null || m.s === session)) pc.addIceCandidate(m.c).catch(e => log('ice: ' + e.message));
+        break;
       case 'bye': stop(false); break;
     }
   }

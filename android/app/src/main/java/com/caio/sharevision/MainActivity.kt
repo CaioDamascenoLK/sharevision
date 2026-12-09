@@ -56,10 +56,12 @@ class MainActivity : Activity() {
     private val writer = Executors.newSingleThreadExecutor()
 
     @Volatile private var client: Socket? = null
+    private val clientLock = Any()
     @Volatile private var server: ServerSocket? = null
     @Volatile private var udp: DatagramSocket? = null
     @Volatile private var running = false
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var pageReady = false
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -67,6 +69,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         current = this
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        // Pede pra TV entrar no modo jogo (ALLM): desliga o pós-processamento de imagem,
+        // que sozinho pode somar 50 a 100 ms de atraso.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.attributes = window.attributes.apply { preferMinimalPostProcessing = true }
+        }
 
         WebView.setWebContentsDebuggingEnabled(true) // chrome://inspect pelo PC, pra depurar
         web = WebView(this)
@@ -217,8 +224,15 @@ class MainActivity : Activity() {
                 setReferenceCounted(false)
                 acquire()
             }
+            // Wi-Fi sem economia de energia: o modo econômico segura pacotes e dá soluço no vídeo.
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wifiLock = wifi.createWifiLock(mode, "sharevision").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "sem multicast lock: ${e.message}")
+            Log.w(TAG, "sem multicast/wifi lock: ${e.message}")
         }
 
         // Responde "quem é TV aí?"
@@ -259,8 +273,7 @@ class MainActivity : Activity() {
                     while (running && !ss.isClosed) {
                         val s = ss.accept()
                         s.tcpNoDelay = true
-                        val old = client
-                        client = s
+                        val old = synchronized(clientLock) { val o = client; client = s; o }
                         try { old?.close() } catch (_: Exception) { }
                         io.execute { handleClient(s) }
                     }
@@ -287,10 +300,9 @@ class MainActivity : Activity() {
             Log.d(TAG, "cliente: ${e.message}")
         } finally {
             try { s.close() } catch (_: Exception) { }
-            if (client === s) {
-                client = null
-                toJs("SV.pcGone()")
-            }
+            // Só avisa "o PC saiu" se ninguém tiver conectado no lugar (checar e limpar juntos, sem corrida).
+            val gone = synchronized(clientLock) { if (client === s) { client = null; true } else false }
+            if (gone) toJs("SV.pcGone()")
         }
     }
 
@@ -301,6 +313,7 @@ class MainActivity : Activity() {
         try { udp?.close() } catch (_: Exception) { }
         client = null
         try { multicastLock?.release() } catch (_: Exception) { }
+        try { wifiLock?.release() } catch (_: Exception) { }
     }
 
     // ---------- controle remoto ----------

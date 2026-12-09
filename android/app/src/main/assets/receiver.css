@@ -33,3 +33,4 @@ h1 b { background: linear-gradient(135deg, #7c5cff, #22d3ee); -webkit-background
 
 .msg { position: fixed; bottom: 6vh; left: 50%; transform: translateX(-50%); background: #151821ee; border: 1px solid #ffffff22;
   padding: 1.6vh 3.2vh; border-radius: 99px; font-size: 2.4vh; white-space: nowrap; }
+.overlay .logs { margin-top: 1vh; font: 1.5vh monospace; color: #9aa3bd; border-top: 1px solid #ffffff22; padding-top: .8vh; max-width: 60vw; }

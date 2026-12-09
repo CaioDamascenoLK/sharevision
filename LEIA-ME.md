@@ -12,6 +12,7 @@
 - **Tela inteira ou só uma janela**, dá pra trocar no meio da transmissão
 - **Som do PC na TV**, com opção de deixar o PC mudo
 - **Atraso baixo**: WebRTC com H.264 codificado pela placa de vídeo e decodificado pelo chip da TV. O app do PC mostra o atraso estimado ao vivo.
+- **Modo Jogo**: 1080p60 ajustado pro menor atraso. A TV entra no modo jogo dela (ALLM), o Wi-Fi da TV sai da economia de energia e a imagem nunca espera o som pra sincronizar.
 - **Qualidades**: Fluido (1080p60), Nítido (até 1440p pra texto), Leve (720p pra Wi-Fi fraco), Máximo (até 4K60)
 - **Reconecta sozinho** se a TV cair
 - **Os dois apps se atualizam sozinhos** pelo GitHub Releases
@@ -31,6 +32,8 @@ github.com/CaioDamascenoLK/sharevision/releases/latest/download/ShareVision-TV.a
 Depois disso o app da TV avisa quando tiver versão nova: é só apertar OK.
 
 Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
+
+**Pra jogar:** use a qualidade **Jogo**, deixe o jogo em **tela cheia sem bordas** (borderless; tela cheia exclusiva às vezes aparece preta na captura) e ligue o controle no PC.
 
 ## No controle da TV
 
