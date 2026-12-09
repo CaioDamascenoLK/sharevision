@@ -12,14 +12,14 @@ N ("pacote: " + $rel.tag_name + " " + $a.name)
 Invoke-WebRequest $a.browser_download_url -OutFile "$dir\driver.zip"
 $log = "$dir\instalar.log"
 & powershell -NoProfile -ExecutionPolicy Bypass -File src/vdd/instalar.ps1 -Zip "$dir\driver.zip" -Xml src/vdd/vdd_settings.xml -Log $log
-Get-Content $log | ForEach-Object { N "instalar: $_" }
+N ("instalar: " + ((Get-Content $log | Select-Object -Last 6) -join ' | '))
 Start-Sleep 5
 $dll = "$pwd\vendor\Nefarius.ViGEm.Client.dll"
 $out = "VS", "D", "Q" | powershell -NoProfile -ExecutionPolicy Bypass -File src/helper.ps1 -Dll $dll
-$out | ForEach-Object { N "ajudante: $_" }
+N ("ajudante: " + (($out | Where-Object { $_ -match '^(OUT|OEND|VDD|VOK|VERR|ERR)' }) -join ' | '))
 $vdd = $out | Where-Object { $_ -like 'VDD \\*' } | Select-Object -First 1
 if ($vdd) {
   $nome = $vdd.Split(' ')[1]
   $out2 = "VA $nome 1920 1080 60", "VS", "D", "VX $nome", "VS", "Q" | powershell -NoProfile -ExecutionPolicy Bypass -File src/helper.ps1 -Dll $dll
-  $out2 | ForEach-Object { N "ligar/desligar: $_" }
+  N ("ligar/desligar: " + (($out2 | Where-Object { $_ -match '^(OUT|OEND|VDD|VOK|VERR|ERR)' }) -join ' | '))
 } else { Write-Host "::warning::o ajudante não achou a tela virtual" }
