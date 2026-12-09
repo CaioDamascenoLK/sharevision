@@ -60,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: ShareVision-TV-*.apk
+          path: ShareVision-TV*.apk
 
   windows:
     runs-on: windows-latest
@@ -86,4 +86,4 @@ jobs:
           name: apk
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "v${{ needs.versao.outputs.version }}" ShareVision-TV-*.apk --clobber --repo "${{ github.repository }}"
+        run: gh release upload "v${{ needs.versao.outputs.version }}" ShareVision-TV*.apk --clobber --repo "${{ github.repository }}"
