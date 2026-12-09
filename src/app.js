@@ -533,6 +533,7 @@ function renderPads() {
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
+  sv.onMainLog(m => registro(m));
   sv.onNative(ev => {
     if (!cast || !cast.native) return;
     if (ev.kind === 'log') registro(ev.m);

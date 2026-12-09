@@ -94,6 +94,7 @@ public static class SvHelper {
             };
             c.Connect();
             pads[i] = c;
+            Say("PAD+ " + i);
         }
         int b = int.Parse(p[2]);
         for (int k = 0; k < btns.Length; k++) c.SetButtonState(btns[k], (b & masks[k]) != 0);
@@ -110,6 +111,7 @@ public static class SvHelper {
         if (i < 0 || i > 3 || pads[i] == null) return;
         try { pads[i].Disconnect(); } catch { }
         pads[i] = null;
+        Say("PAD- " + i);
     }
 #else
     static void InitPads() { }

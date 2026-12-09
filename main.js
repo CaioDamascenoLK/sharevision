@@ -250,6 +250,9 @@ function startHelper() {
     while ((i = buf.indexOf('\n')) >= 0) {
       const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); }
+      else if (l.startsWith('PAD+ ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' ligado no Windows');
+      else if (l.startsWith('PAD- ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' desligado no Windows');
+      else if (l.startsWith('ERR ')) mainLog('ajudante: ' + l.slice(4));
       else if (l.startsWith('R ')) {
         // Vibração pedida pelo jogo: direto pra TV pela conexão de controle.
         const [, pi, big, small] = l.split(' ');
@@ -259,7 +262,7 @@ function startHelper() {
     }
   });
   h.stderr.on('data', d => console.warn('[ajudante]', d.toString()));
-  h.on('exit', () => { if (helper === h) { helper = null; if (helperStatus === 'ok') helperStatus = 'caiu'; pushHelper(); if (!quitting) setTimeout(startHelper, 2000); } });
+  h.on('exit', code => { if (helper === h) { mainLog('o ajudante do controle parou (código ' + code + '), reiniciando'); helper = null; if (helperStatus === 'ok') helperStatus = 'caiu'; pushHelper(); if (!quitting) setTimeout(startHelper, 2000); } });
 }
 
 function restartHelper() {
@@ -271,18 +274,30 @@ function restartHelper() {
 function helperSend(line) { if (process.env.SV_LOG_INPUT) console.log('INPUT ' + line); if (helper) { try { helper.stdin.write(line + '\n'); } catch { } } }
 function pushHelper() { send('helper', { status: helperStatus, installer: !!installerPath() }); }
 
+const padOffTimers = [null, null, null, null];
+function mainLog(m) { send('mainlog', m); }
 const int = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v || 0)));
 const TECLAS = new Set([176, 177, 178, 179, 173, 174, 175]); // mídia e volume
 function onInput(m) {
   switch (m.t) {
     case 'p': {
       const v = m.v || [];
+      const slot = int(v[0], 0, 3);
+      if (padOffTimers[slot]) { clearTimeout(padOffTimers[slot]); padOffTimers[slot] = null; mainLog('controle ' + (slot + 1) + ' voltou'); }
       helperSend(['P', int(v[0], 0, 3), int(v[1], 0, 0xffff), int(v[2], -32768, 32767), int(v[3], -32768, 32767),
         int(v[4], -32768, 32767), int(v[5], -32768, 32767), int(v[6], 0, 255), int(v[7], 0, 255)].join(' '));
       break;
     }
-    case 'px': helperSend('X ' + int(m.i, 0, 3)); break;
-    case 'off': for (let i = 0; i < 4; i++) helperSend('X ' + i); break;
+    case 'px': {
+      // O Bluetooth do controle às vezes "cochila" e o Android diz que ele saiu. Só desliga o
+      // controle virtual se ele não voltar em 15 s: assim o jogo nem percebe o cochilo.
+      const i = int(m.i, 0, 3);
+      clearTimeout(padOffTimers[i]);
+      mainLog('controle ' + (i + 1) + ' sumiu da TV (esperando 15 s ele voltar)');
+      padOffTimers[i] = setTimeout(() => { helperSend('X ' + i); mainLog('controle ' + (i + 1) + ' não voltou: desligado no PC'); }, 15000);
+      break;
+    }
+    case 'off': for (let i = 0; i < 4; i++) { clearTimeout(padOffTimers[i]); helperSend('X ' + i); } break;
     case 'mm': helperSend('M ' + int(m.dx, -500, 500) + ' ' + int(m.dy, -500, 500)); break;
     case 'mb': helperSend('B ' + (['l', 'r', 'm'].includes(m.b) ? m.b : 'l') + ' ' + (m.d ? 1 : 0)); break;
     case 'wh': helperSend('W ' + int(m.d, -1200, 1200)); break;

@@ -169,6 +169,14 @@ class MainActivity : Activity() {
         main.post { if (!isDestroyed) web.evaluateJavascript(code, null) }
     }
 
+    // Vídeo nativo começou/parou. A página (tela de espera) fica por cima do vídeo e o JavaScript
+    // dela pode estar travado pelo WebRTC por uns segundos: esconde a página na hora e só mostra
+    // de novo quando ela já tiver se ajeitado pro modo nativo.
+    fun nativePage(on: Boolean) {
+        if (on) web.alpha = 0f
+        web.evaluateJavascript("SV.nativeVideo($on)") { web.alpha = 1f }
+    }
+
     // Manda uma linha JSON pro PC pela conexão de controle (a mesma da sinalização).
     fun sendCtl(msg: String) {
         val s = client ?: return

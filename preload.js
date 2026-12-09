@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('sv', {
   nativeStart: o => ipcRenderer.invoke('native:start', o),
   nativeStop: () => ipcRenderer.invoke('native:stop'),
   onNative: on('native'),
+  onMainLog: on('mainlog'),
   onTvUpdate: on('tvupd'),
   helper: () => ipcRenderer.invoke('helper'),
   restartHelper: () => ipcRenderer.invoke('helper:restart'),

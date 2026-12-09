@@ -96,7 +96,7 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
         act.runOnUiThread {
             surfaceView.visibility = if (on) View.VISIBLE else View.GONE
             act.nativeOn = on
-            act.toJs("SV.nativeVideo($on)")
+            act.nativePage(on)
         }
     }
 
