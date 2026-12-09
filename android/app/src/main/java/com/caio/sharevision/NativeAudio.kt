@@ -26,7 +26,8 @@ class NativeAudio(private val act: MainActivity) {
         const val PORT = 47814
         const val RATE = 48000
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
-        const val MAX_ATRASO_MS = 60 // além do buffer da TV: passou disso, pula pra alcançar
+        const val MAX_ATRASO_MS = 150 // além do buffer da TV: passou disso, dá UM pulo pra alcançar
+        const val ALVO_MS = 40 // depois do pulo, fica com essa folga
     }
 
     @Volatile private var running = false
@@ -80,7 +81,8 @@ class NativeAudio(private val act: MainActivity) {
                 .build())
             .setBufferSizeInBytes(size)
             .setTransferMode(AudioTrack.MODE_STREAM)
-        if (Build.VERSION.SDK_INT >= 26) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        // (Sem PERFORMANCE_MODE_LOW_LATENCY: em TVs como essa MStar o buffer mínimo já é grande e o modo
+        // "rápido" só faz faltar som.)
         return b.build()
     }
 
@@ -94,26 +96,41 @@ class NativeAudio(private val act: MainActivity) {
             t.play()
             act.toJs("SV.log(" + JSONObject.quote("som nativo: tocando (buffer ${t.bufferSizeInFrames * 1000 / RATE} ms)") + ")")
             var written = 0L // quadros de som escritos no AudioTrack
-            var pulos = 0
             // O buffer do próprio AudioTrack é o mínimo que a TV aceita (nessa TV, 144 ms): ele não conta
-            // como atraso. Só pula quando o que está esperando passa disso + a folga.
+            // como atraso. Se o que está esperando passar dele + 150 ms, dá UM pulo de volta pra +40 ms
+            // (um estalo só, em vez de vários pulinhos seguidos).
             val bufFrames = t.bufferSizeInFrames
             val maxFrames = bufFrames + RATE * MAX_ATRASO_MS / 1000
+            val alvoFrames = bufFrames + RATE * ALVO_MS / 1000
+            var pulando = false
+            var pulos = 0
+            var faltas = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
+            var ultimoAviso = System.currentTimeMillis()
             while (running && conn === s) {
                 val len = inp.readInt()
                 inp.readUnsignedByte()
                 if (len < 0 || len > 1 shl 20) throw IllegalStateException("pedaço de som inválido ($len)")
                 val data = ByteArray(len)
                 inp.readFully(data)
-                // Quanto som está esperando: o que ainda não tocou no AudioTrack + o que já chegou na rede.
                 val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
-                if (naFila > maxFrames) {
+                if (naFila > maxFrames) pulando = true
+                if (pulando) {
+                    if (naFila > alvoFrames) continue // descarta até chegar na folga certa
+                    pulando = false
                     pulos++
-                    if (pulos % 100 == 1) act.toJs("SV.log(" + JSONObject.quote("som nativo: ${(naFila - bufFrames) * 1000 / RATE} ms além do buffer, pulando pra alcançar") + ")")
-                    continue
                 }
                 t.write(data, 0, len)
                 written += len / BYTES_PER_FRAME
+                // A cada 5 s, conta pro PC se faltou som ou se precisou pular.
+                val agora = System.currentTimeMillis()
+                if (agora - ultimoAviso > 5000) {
+                    ultimoAviso = agora
+                    val f = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
+                    if (f > faltas || pulos > 0) {
+                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltas}x, pulou ${pulos}x (últimos 5 s)").toString())
+                    }
+                    faltas = f; pulos = 0
+                }
             }
         } catch (e: Exception) {
             Log.d(MainActivity.TAG, "som nativo: ${e.message}")

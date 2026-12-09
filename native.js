@@ -264,8 +264,9 @@ class NativeStream extends EventEmitter {
   sendAudio(pcm) {
     const s = this.asock;
     if (!s || s.destroyed || s.connecting) return;
-    // Rede engasgou: melhor perder 10 ms de som do que deixar o som ficar pra trás da imagem.
-    if (s.writableLength > 48000 * 4 * 0.06) return;
+    // Rede travou de verdade (mais de 300 ms parado): aí é melhor perder um pouco de som do que
+    // deixar ele ficar pra trás da imagem. Engasgadinha curta do Wi-Fi não descarta nada.
+    if (s.writableLength > 48000 * 4 * 0.3) { this.audioDrops = (this.audioDrops || 0) + 1; return; }
     const h = Buffer.alloc(5);
     h.writeUInt32BE(pcm.length, 0);
     h[4] = 1;
@@ -314,6 +315,13 @@ class NativeStream extends EventEmitter {
     } else this.queueSince = 0;
     out.br = this.br;
     out.rtt = this.rtt;
+    if (this.audioDrops) {
+      this.audioDropsAcc = (this.audioDropsAcc || 0) + this.audioDrops; this.audioDrops = 0;
+    }
+    if (this.audioDropsAcc && (!this.lastDropLog || now - this.lastDropLog > 5000)) {
+      this.emit('log', 'som nativo: ' + this.audioDropsAcc + ' pedaço(s) de 10 ms descartados no PC (rede travou)');
+      this.audioDropsAcc = 0; this.lastDropLog = now;
+    }
     const tv = this.tv && now - this.tv.at < 4000 ? this.tv : null;
     if (tv) {
       out.tv = tv;
