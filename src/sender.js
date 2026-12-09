@@ -45,6 +45,57 @@ function preferirCodec(tr, codec) {
   try { tr.setCodecPreferences(ordenado); } catch (e) { console.warn('codec', e); }
 }
 
+// "Restos" de imagem em áreas escuras: quando a tela para de mudar, o Chrome para de mandar quadros
+// e o codificador nunca limpa o que ficou mal desenhado. Aqui, quando a tela fica parada, o último
+// quadro é reenviado algumas vezes: o codificador usa esses quadros pra refinar a imagem até ficar limpa.
+// (Usa o "breakout box" do Chrome; se não existir, manda a captura direto.)
+function comRefino(track) {
+  if (typeof MediaStreamTrackProcessor === 'undefined' || typeof MediaStreamTrackGenerator === 'undefined') return { track, stop() { } };
+  try {
+    const proc = new MediaStreamTrackProcessor({ track });
+    const gen = new MediaStreamTrackGenerator({ kind: 'video' });
+    gen.contentHint = track.contentHint;
+    const reader = proc.readable.getReader();
+    const writer = gen.writable.getWriter();
+    let last = null, lastAt = 0, lastTs = 0, repeats = 0, done = false;
+    (async () => {
+      try {
+        for (;;) {
+          const { value, done: fim } = await reader.read();
+          if (fim || done) { if (value) value.close(); break; }
+          if (last) last.close();
+          last = value.clone();
+          lastAt = performance.now(); lastTs = value.timestamp; repeats = 0;
+          writer.write(value).catch(() => { });
+        }
+      } catch { }
+      parar();
+    })();
+    // Até ~3 s de refino depois que a tela parou (10 por segundo), aí descansa até mudar de novo.
+    const timer = setInterval(() => {
+      if (!last || done) return;
+      const parado = performance.now() - lastAt;
+      if (parado < 150 || repeats >= 30) return;
+      repeats++;
+      lastTs += 100000;
+      try { writer.write(new VideoFrame(last, { timestamp: lastTs })).catch(() => { }); } catch { }
+    }, 100);
+    function parar() {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      try { reader.cancel(); } catch { }
+      try { writer.close(); } catch { }
+      if (last) { try { last.close(); } catch { } last = null; }
+      try { gen.stop(); } catch { }
+    }
+    return { track: gen, stop: parar };
+  } catch (e) {
+    console.warn('refino', e);
+    return { track, stop() { } };
+  }
+}
+
 class Sender {
   constructor({ send, onState, onStats, log, onInput }) {
     this.send = send; this.onState = onState || (() => { }); this.onStats = onStats || (() => { });
@@ -75,7 +126,7 @@ class Sender {
     // Vídeo e som em "streams" separados de propósito: assim a TV não segura a imagem esperando
     // sincronizar com o buffer do som (lip sync), e o vídeo aparece o mais rápido possível.
     if (v) {
-      const tr = pc.addTransceiver(v, { direction: 'sendonly', streams: [new MediaStream([v])] });
+      const tr = pc.addTransceiver(this.envio(v), { direction: 'sendonly', streams: [new MediaStream([this.envio(v)])] });
       preferirCodec(tr, codec || 'auto');
     }
     if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [new MediaStream([a])] });
@@ -91,6 +142,18 @@ class Sender {
     this.send({ t: 'offer', s: sess, sdp: pc.localDescription.sdp, q: { w: this.q.w, h: this.q.h, fps: this.q.fps } });
     clearInterval(this.timer);
     this.timer = setInterval(() => this.medir(), 1000);
+  }
+
+  // Faixa de vídeo que vai pra TV: a captura passando pelo refino (uma vez por captura).
+  envio(v) {
+    if (this.refino && this.refino.orig === v) {
+      if (this.refino.track !== v) this.refino.track.contentHint = v.contentHint;
+      return this.refino.track;
+    }
+    if (this.refino) this.refino.stop();
+    const r = comRefino(v);
+    this.refino = { orig: v, track: r.track, stop: r.stop };
+    return r.track;
   }
 
   async handle(m) {
@@ -187,7 +250,7 @@ class Sender {
       try { await v.applyConstraints({ width: { max: this.q.w }, height: { max: this.q.h }, frameRate: { max: this.q.fps } }); } catch { }
     }
     for (const s of this.pc.getSenders()) {
-      if (s.track && s.track.kind === 'video' && v) await s.replaceTrack(v);
+      if (s.track && s.track.kind === 'video' && v) await s.replaceTrack(this.envio(v));
     }
     this.stream = stream;
   }
@@ -200,6 +263,7 @@ class Sender {
 
   stop() {
     this.stopPeer();
+    if (this.refino) { this.refino.stop(); this.refino = null; }
     if (this.stream) this.stream.getTracks().forEach(t => t.stop());
     this.stream = null;
   }
