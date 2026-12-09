@@ -8,6 +8,7 @@
 #   M dx dy                        move o mouse
 #   B l|r|m 1|0                    aperta/solta botão do mouse
 #   W delta                        rodinha
+#   H delta                        rodinha de lado
 #   K vk                           toca uma tecla (ex: 179 = play/pause)
 #   D                              lista as telas como a placa de vídeo vê (OUT adaptador saída nome x1 y1 x2 y2 ... OEND)
 #   VS                             acha a tela virtual (VDD nome ligada largura altura x y | VDD nenhum)
@@ -273,6 +274,7 @@ public static class SvHelper {
                     case "M": Mouse(int.Parse(p[1]), int.Parse(p[2]), 0, 0x0001); break;
                     case "B": Btn(p[1], p[2] == "1"); break;
                     case "W": Mouse(0, 0, (uint)int.Parse(p[1]), 0x0800); break;
+                    case "H": Mouse(0, 0, (uint)int.Parse(p[1]), 0x1000); break;
                     case "K": Key(ushort.Parse(p[1])); break;
                     case "D": Telas(); break;
                     case "VS": Virtual(); break;

@@ -44,3 +44,6 @@ body.native #v { display: none; }
 .prep .bar { height: 1.2vh; border-radius: 99px; background: #ffffff14; overflow: hidden; }
 .prep .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7c5cff, #22d3ee); transition: width .4s; }
 .prep-sub { font-size: 1.9vh; color: #8b91a6; margin-top: 1.4vh; }
+.rola { position: fixed; top: 3vh; right: 3vh; background: linear-gradient(135deg, #7c5cffdd, #22d3eedd); color: #fff; font-size: 2.4vh; font-weight: 600;
+  padding: 1.2vh 2.4vh; border-radius: 99px; box-shadow: 0 1vh 3vh #0006; }
+.rola small { font-weight: 400; opacity: .85; margin-left: 1vh; font-size: 1.8vh; }

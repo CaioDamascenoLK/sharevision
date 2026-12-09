@@ -152,7 +152,7 @@ function updateTv(id) {
 
 // Mensagens que chegam da TV pela conexão de controle. Controle, mouse e teclas vão direto pro
 // ajudante do Windows, sem passar pela janela (menos atraso).
-const ENTRADA = new Set(['p', 'px', 'mm', 'mb', 'wh', 'key']);
+const ENTRADA = new Set(['p', 'px', 'mm', 'mb', 'wh', 'hw', 'key']);
 function fromTv(m) {
   if (ENTRADA.has(m.t)) { onInput(m); if (m.t !== 'px') return; }
   if (m.t === 'nst') { if (nativo) nativo.tvStats(m); return; }
@@ -459,6 +459,7 @@ function onInput(m) {
     case 'mm': helperSend('M ' + int(m.dx, -500, 500) + ' ' + int(m.dy, -500, 500)); break;
     case 'mb': helperSend('B ' + (['l', 'r', 'm'].includes(m.b) ? m.b : 'l') + ' ' + (m.d ? 1 : 0)); break;
     case 'wh': helperSend('W ' + int(m.d, -1200, 1200)); break;
+    case 'hw': helperSend('H ' + int(m.d, -1200, 1200)); break;
     case 'key': if (TECLAS.has(+m.vk)) helperSend('K ' + (+m.vk)); break;
   }
 }

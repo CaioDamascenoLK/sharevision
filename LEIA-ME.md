@@ -42,6 +42,7 @@ Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
 
 - **Setinhas / OK**: mouse e clique (segurar OK = botão direito)
 - **Play/pause, próxima, anterior**: teclas de mídia no PC
+- **Menu** (ou botão verde): modo rolagem, com as setinhas rolando a página (suave, acelerando) e OK voltando pro mouse
 - **Canal + / -**: rodinha do mouse
 - **Menu ou Info**: painel de latência
 - **Voltar duas vezes**: para a transmissão

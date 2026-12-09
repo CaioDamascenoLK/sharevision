@@ -42,6 +42,7 @@ For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
 
 - **Arrows / OK**: mouse and click (hold OK = right click)
 - **Play/pause, next, previous**: media keys on the PC
+- **Menu** (or green button): scroll mode, where the arrows scroll the page (smooth, accelerating) and OK goes back to the mouse
 - **Channel up/down**: scroll
 - **Menu or Info**: latency panel
 - **Back twice**: stops the stream

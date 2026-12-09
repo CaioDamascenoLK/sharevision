@@ -451,13 +451,20 @@ class MainActivity : Activity() {
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> "prev"
                 KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> "wheelup"
                 KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> "wheeldown"
-                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_GUIDE,
-                KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_CAPTIONS -> "panel"
+                // Liga/desliga o modo rolagem (setas rolam a página).
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_PROG_GREEN,
+                KeyEvent.KEYCODE_BOOKMARK -> "scroll"
+                KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_CAPTIONS -> "panel"
                 else -> null
             }
             if (name != null) {
-                if (event.repeatCount == 0) web.evaluateJavascript("SV.rk('$name',$down)", null)
+                if (event.repeatCount == 0) try { web.evaluateJavascript("SV.rk('$name',$down)", null) } catch (_: Exception) { }
                 return true
+            }
+            // Tecla sem função: conta no Registro do PC (uma vez cada), pra gente saber o que o controle tem.
+            if (down && event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_HOME &&
+                !KeyEvent.isGamepadButton(event.keyCode) && teclasContadas.add(event.keyCode)) {
+                sendCtl(JSONObject().put("t", "log").put("m", "tecla do controle remoto sem função: " + KeyEvent.keyCodeToString(event.keyCode)).toString())
             }
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
@@ -505,6 +512,7 @@ class MainActivity : Activity() {
 
     // Conta no Registro do PC, uma vez por aparelho, como ele foi entendido (ajuda a caçar controle esquisito).
     private val contados = HashSet<Int>()
+    private val teclasContadas = HashSet<Int>()
     private fun contar(dev: InputDevice, comoPad: Boolean) {
         if (!contados.add(dev.id)) return
         val src = "0x" + Integer.toHexString(dev.sources)

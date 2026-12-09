@@ -230,7 +230,7 @@ const SV = (() => {
         `<div>da chegada do quadro até a tela (decodificação nativa)</div>` +
         `<div><b>${nst.w}×${nst.h}</b> · <b>${Math.round(nst.fps)}</b> fps na tela · <b>${Math.round(nst.rfps)}</b> chegando · <b>${nst.mbps.toFixed(1)}</b> Mbps</div>` +
         `<div>decodificador <b>${nst.decoder}</b></div>` +
-        `<div class="tip">O atraso total aparece no PC. Menu ou Info esconde isto.</div>` +
+        `<div class="tip">O atraso total aparece no PC. Info esconde isto.</div>` +
         (LOGS.length ? `<div class="logs">${LOGS.slice(-4).map(l => l.replace(/[<&]/g, '')).join('<br>')}</div>` : '');
       return;
     }
@@ -243,7 +243,7 @@ const SV = (() => {
       `<div><b>${s.w || '?'}×${s.h || '?'}</b> · <b>${Math.round(s.fps || 0)}</b> fps · <b>${s.mbps != null ? s.mbps.toFixed(1) : '…'}</b> Mbps</div>` +
       `<div>espera <b>${Math.round(s.jb || 0)}</b> ms · decodificação <b>${(s.dec || 0).toFixed(1)}</b> ms (${dec})</div>` +
       `<div>rede <b>${Math.round(s.rtt || 0)}</b> ms ida e volta · perdas <b>${s.lost || 0}</b></div>` +
-      `<div class="tip">O atraso total aparece no PC. Menu ou Info esconde isto.</div>` +
+      `<div class="tip">O atraso total aparece no PC. Info esconde isto.</div>` +
       (LOGS.length ? `<div class="logs">${LOGS.slice(-4).map(l => l.replace(/[<&]/g, '')).join('<br>')}</div>` : '');
   }
 
@@ -400,15 +400,44 @@ const SV = (() => {
   }
   function soltarTudo() {
     held.clear(); clearInterval(moveTimer); moveTimer = null; clearTimeout(okTimer);
+    if (typeof rolando !== 'undefined') { rolando.clear(); clearInterval(rolaTimer); rolaTimer = null; }
   }
   function togglePanel() {
     overlayOn = !overlayOn;
     $('#overlay').classList.toggle('hidden', !overlayOn);
     if (overlayOn) drawOverlay();
   }
+  // Modo rolagem: setas rolam (suave, acelerando enquanto segura), OK volta pro mouse.
+  let rolagem = false, rolaTimer = null, rolaT0 = 0;
+  const rolando = new Set();
+  function rolaTick() {
+    if (!rolando.size) { clearInterval(rolaTimer); rolaTimer = null; return; }
+    const t = (performance.now() - rolaT0) / 1000;
+    const v = Math.round(Math.min(360, 40 + t * 260));
+    if (rolando.has('up')) send({ t: 'wh', d: v });
+    if (rolando.has('down')) send({ t: 'wh', d: -v });
+    if (rolando.has('right')) send({ t: 'hw', d: v });
+    if (rolando.has('left')) send({ t: 'hw', d: -v });
+  }
+  function setRolagem(on) {
+    rolagem = on;
+    rolando.clear(); clearInterval(rolaTimer); rolaTimer = null;
+    $('#rola').classList.toggle('hidden', !on);
+    msg(on ? 'Modo rolagem: setas rolam a página · OK volta pro mouse' : 'Modo mouse', 2000);
+  }
+
   function rk(k, down) {
     if (!playing) return;
     const now = performance.now();
+    if (k === 'scroll') { if (down) setRolagem(!rolagem); return; }
+    if (rolagem) {
+      if (k === 'ok') { if (down) setRolagem(false); return; }
+      if (['up', 'down', 'left', 'right'].includes(k)) {
+        if (down) { rolando.add(k); if (!rolaTimer) { rolaT0 = now; rolaTick(); rolaTimer = setInterval(rolaTick, 33); } }
+        else rolando.delete(k);
+        return;
+      }
+    }
     switch (k) {
       case 'ok':
         // Clica na hora que aperta; segurando, também abre o botão direito.
