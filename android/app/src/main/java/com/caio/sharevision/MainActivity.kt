@@ -60,6 +60,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var video: NativeVideo
+    private lateinit var audio: NativeAudio
     @Volatile var nativeOn = false
         set(v) { field = v; if (v) streaming = true }
     private val main = Handler(Looper.getMainLooper())
@@ -141,6 +142,8 @@ class MainActivity : Activity() {
         setContentView(root)
         video = NativeVideo(this, surface)
         video.start()
+        audio = NativeAudio(this)
+        audio.start()
         hideSystemUi()
         web.loadUrl("file:///android_asset/receiver.html")
         web.requestFocus()
@@ -388,6 +391,7 @@ class MainActivity : Activity() {
     private fun stopNetwork() {
         running = false
         try { video.stop() } catch (_: Exception) { }
+        try { audio.stop() } catch (_: Exception) { }
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
         try { udp?.close() } catch (_: Exception) { }

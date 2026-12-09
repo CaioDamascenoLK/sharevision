@@ -8,14 +8,11 @@
 
 ## O que faz
 
-- **Modo Jogo nativo** (Windows): a tela é capturada direto da placa de vídeo e codificada em H.264 pelo encoder dela (NVENC, AMF ou Quick Sync), e a TV decodifica no chip de vídeo em modo baixa latência, desenhando direto na tela, sem navegador no meio. O FFmpeg é baixado sozinho na primeira vez (~100 MB). O modo **Compatível** (WebRTC) continua lá pra transmitir janelas.
+- **Modo Jogo nativo** (Windows): a tela é capturada direto da placa de vídeo e codificada em H.264 pelo encoder dela (NVENC, AMF ou Quick Sync), e a TV decodifica no chip de vídeo em modo baixa latência, desenhando direto na tela, sem navegador no meio. O FFmpeg é baixado sozinho na primeira vez (~100 MB). O som vai do mesmo jeito: PCM cru numa conexão própria, tocado pela TV em modo de baixa latência.
 
 - **Acha as TVs sozinho**: abra o ShareVision na TV e ela aparece no PC
-- **Tela inteira ou só uma janela**, dá pra trocar no meio da transmissão
 - **Som do PC na TV**, com opção de deixar o PC mudo
-- **Atraso baixo**: WebRTC com H.264 codificado pela placa de vídeo e decodificado pelo chip da TV. O app do PC mostra o atraso estimado ao vivo.
-- **Modo Jogo**: 1080p60 ajustado pro menor atraso. A TV entra no modo jogo dela (ALLM), o Wi-Fi da TV sai da economia de energia e a imagem nunca espera o som pra sincronizar.
-- **Qualidades**: Fluido (1080p60), Nítido (até 1440p pra texto), Leve (720p pra Wi-Fi fraco), Máximo (até 4K60)
+- **Qualidades**: Jogo (1080p60, 20 Mbps), Fluido, Nítido (até 1440p pra texto), Leve (720p), Máximo (até 4K60)
 - **Controles pareados na TV viram controle de Xbox no PC** (até 4, com vibração), então funciona em qualquer jogo. Precisa do driver ViGEmBus uma vez só; o app oferece a instalação.
 - **Controle remoto da TV vira mouse**: setinhas mexem (acelerando), OK clica, segurar OK é o botão direito, play/pause controla a música
 - **Reconecta sozinho** se a TV cair
@@ -51,11 +48,9 @@ Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
 
 **Modo Jogo nativo:** o FFmpeg captura com `ddagrab` (Desktop Duplication) e codifica no encoder da placa com preset de latência mínima (sem B-frames, CBR com buffer de ~2 quadros). A saída é FLV porque cada tag é exatamente um quadro: o PC manda cada quadro pra TV (TCP, porta 47813) assim que ele sai do encoder. Na TV, o `MediaCodec` roda com `KEY_LOW_LATENCY` e as chaves de baixa latência de cada fabricante de chip, desenhando numa `SurfaceView` embaixo da página. Controle, mouse e vibração vão pela conexão de controle (TCP 47812), direto entre o Android e o ajudante do Windows.
 
-**Modo compatível:**
 
 1. **Achar TVs:** o PC manda `{"t":"find"}` em broadcast UDP na porta 47810 e cada TV responde com nome, versão e tamanho da tela. Só o PC pergunta, então o Windows não pede liberação de firewall.
-2. **Sinalização:** o PC abre uma conexão TCP com a TV (porta 47812) e os dois trocam linhas JSON (offer, answer, ICE). Quem é servidor é a TV, de novo pra não esbarrar no firewall do PC.
-3. **Vídeo e som:** WebRTC direto entre os dois. O PC prefere H.264 e já começa com bitrate alto. A TV pede espera zero no buffer e som Opus estéreo. O receptor é uma página web dentro de uma casquinha nativa com WebView (`android/app/src/main/assets`).
+2. **Sinalização:** o PC abre uma conexão TCP com a TV (porta 47812) e os dois trocam linhas JSON (comandos, controle, mouse, estatísticas). Quem é servidor é a TV, de novo pra não esbarrar no firewall do PC.
 
 A chave de assinatura `.jks` está no repo de propósito, pro GitHub Actions assinar toda versão com a mesma chave (o Android recusa atualização assinada com outra).
 

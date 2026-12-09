@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const PORT_VIDEO = 47813;
+const PORT_AUDIO = 47814;
 const START = Buffer.from([0, 0, 0, 1]);
 
 // ---------- FLV -> quadros H.264 ----------
@@ -163,7 +164,7 @@ class NativeStream extends EventEmitter {
     this.reset();
   }
   reset() {
-    this.active = false; this.ff = null; this.sock = null; this.opts = null;
+    this.active = false; this.ff = null; this.sock = null; this.asock = null; this.opts = null;
     this.seq = 0; this.config = null; this.sent = 0; this.bytes = 0; this.prev = null;
     this.queueSince = 0; this.tv = null; this.rtt = null; clearInterval(this.timer); this.timer = null;
   }
@@ -182,6 +183,7 @@ class NativeStream extends EventEmitter {
     }
     if (!this.active) return;
     this.connect();
+    this.connectAudio();
     this.timer = setInterval(() => this.medir(), 1000);
   }
 
@@ -244,6 +246,32 @@ class NativeStream extends EventEmitter {
     });
   }
 
+  // Som: conexão própria (porta 47814), PCM cru em pedaços de 10 ms vindos da janela.
+  connectAudio() {
+    if (!this.active || this.asock) return;
+    const s = net.connect({ host: this.opts.ip, port: PORT_AUDIO });
+    s.setNoDelay(true);
+    this.asock = s;
+    s.on('connect', () => { if (this.asock === s) this.emit('log', 'som nativo: conectado na TV'); });
+    s.on('error', () => { });
+    s.on('close', () => {
+      if (this.asock !== s) return;
+      this.asock = null;
+      if (this.active) setTimeout(() => this.connectAudio(), 2000);
+    });
+  }
+
+  sendAudio(pcm) {
+    const s = this.asock;
+    if (!s || s.destroyed || s.connecting) return;
+    // Rede engasgou: melhor perder 10 ms de som do que deixar o som ficar pra trás da imagem.
+    if (s.writableLength > 48000 * 4 * 0.12) return;
+    const h = Buffer.alloc(5);
+    h.writeUInt32BE(pcm.length, 0);
+    h[4] = 1;
+    s.write(Buffer.concat([h, pcm]));
+  }
+
   send(type, payload) {
     const s = this.sock;
     if (!s || s.destroyed) return;
@@ -304,6 +332,7 @@ class NativeStream extends EventEmitter {
     this.active = false;
     this.killFf();
     if (this.sock) { const s = this.sock; this.sock = null; try { s.destroy(); } catch { } }
+    if (this.asock) { const s = this.asock; this.asock = null; try { s.destroy(); } catch { } }
     clearInterval(this.timer);
     const enc = this.encoderOk, exe = this.exe;
     this.reset();

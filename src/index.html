@@ -42,23 +42,12 @@
 
     <section class="col-src">
       <div class="card">
-        <div class="card-head"><h2>O que mostrar</h2><button id="refreshSrc" class="ghost small" title="Atualizar">↻</button></div>
-        <div class="src-tabs">
-          <button data-tab="screen" class="on">Telas</button>
-          <button data-tab="window">Janelas</button>
-        </div>
+        <div class="card-head"><h2>Qual tela mostrar</h2><button id="refreshSrc" class="ghost small" title="Atualizar">↻</button></div>
         <div id="sources" class="sources"></div>
       </div>
 
       <div class="card">
-        <h2>Motor de vídeo</h2>
-        <div id="engine" class="seg">
-          <button data-v="native">Nativo (jogo)</button>
-          <button data-v="webrtc">Compatível</button>
-        </div>
-        <p id="engineDesc" class="hint"></p>
-
-        <h2 class="mt">Qualidade</h2>
+        <h2>Qualidade</h2>
         <div id="quality" class="seg"></div>
         <p id="qualityDesc" class="hint"></p>
 
@@ -78,14 +67,7 @@
 
         <details class="adv">
           <summary>Avançado</summary>
-          <label>Codec de vídeo
-            <select id="codec">
-              <option value="auto">Automático (H.264, decodificado pelo chip da TV)</option>
-              <option value="vp8">VP8</option>
-              <option value="vp9">VP9</option>
-              <option value="av1">AV1 (só TVs novas)</option>
-            </select>
-          </label>
+
           <label class="check"><input type="checkbox" id="autoReconnect"> Reconectar sozinho se a TV cair</label>
         </details>
       </div>
@@ -94,7 +76,6 @@
 
   <footer><span id="ver"></span> · <a href="#" id="repo">github.com/CaioDamascenoLK/sharevision</a></footer>
 
-  <script src="sender.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,124 @@
+package com.caio.sharevision
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Build
+import android.os.Process
+import android.util.Log
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+
+/**
+ * Som do modo nativo (TV): recebe PCM 16 bits estéreo 48 kHz do PC pela porta 47814 e toca com o
+ * AudioTrack em modo de baixa latência. Se o som começar a ficar pra trás (rede deu uma engasgada,
+ * relógio da TV um pouco mais lento que o do PC), joga fora uns pedacinhos pra alcançar a imagem.
+ *
+ * Cada pedaço chega como: [tamanho u32][tipo u8][PCM]
+ */
+class NativeAudio(private val act: MainActivity) {
+
+    companion object {
+        const val PORT = 47814
+        const val RATE = 48000
+        const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
+        const val MAX_ATRASO_MS = 90 // passou disso, pula pra alcançar
+    }
+
+    @Volatile private var running = false
+    @Volatile private var conn: Socket? = null
+    private var server: ServerSocket? = null
+    private val lock = Object()
+
+    fun start() {
+        running = true
+        Thread({ serve() }, "sv-audio").start()
+    }
+
+    fun stop() {
+        running = false
+        try { conn?.close() } catch (_: Exception) { }
+        try { server?.close() } catch (_: Exception) { }
+    }
+
+    private fun serve() {
+        while (running) {
+            try {
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                ss.bind(InetSocketAddress(PORT))
+                server = ss
+                while (running) {
+                    val s = ss.accept()
+                    val old = conn
+                    conn = s
+                    try { old?.close() } catch (_: Exception) { }
+                    Thread({ synchronized(lock) { play(s) } }, "sv-audio-conn").start()
+                }
+            } catch (e: Exception) {
+                if (running) { Log.w(MainActivity.TAG, "audio server: ${e.message}"); Thread.sleep(1500) }
+            }
+        }
+    }
+
+    private fun track(): AudioTrack {
+        val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        val size = maxOf(min, RATE * BYTES_PER_FRAME * 30 / 1000) // pelo menos 30 ms
+        val b = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setAudioFormat(AudioFormat.Builder()
+                .setSampleRate(RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build())
+            .setBufferSizeInBytes(size)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+        if (Build.VERSION.SDK_INT >= 26) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        return b.build()
+    }
+
+    private fun play(s: Socket) {
+        var t: AudioTrack? = null
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            s.tcpNoDelay = true
+            val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
+            t = track()
+            t.play()
+            act.toJs("SV.log(" + JSONObject.quote("som nativo: tocando (buffer ${t.bufferSizeInFrames * 1000 / RATE} ms)") + ")")
+            var written = 0L // quadros de som escritos no AudioTrack
+            var pulos = 0
+            val maxFrames = RATE * MAX_ATRASO_MS / 1000
+            while (running && conn === s) {
+                val len = inp.readInt()
+                inp.readUnsignedByte()
+                if (len < 0 || len > 1 shl 20) throw IllegalStateException("pedaço de som inválido ($len)")
+                val data = ByteArray(len)
+                inp.readFully(data)
+                // Quanto som está esperando: o que ainda não tocou no AudioTrack + o que já chegou na rede.
+                val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
+                if (naFila > maxFrames) {
+                    pulos++
+                    if (pulos % 50 == 1) act.toJs("SV.log(" + JSONObject.quote("som nativo: estava ${naFila * 1000 / RATE} ms atrasado, pulando pra alcançar") + ")")
+                    continue
+                }
+                t.write(data, 0, len)
+                written += len / BYTES_PER_FRAME
+            }
+        } catch (e: Exception) {
+            Log.d(MainActivity.TAG, "som nativo: ${e.message}")
+        } finally {
+            try { t?.stop() } catch (_: Exception) { }
+            try { t?.release() } catch (_: Exception) { }
+            try { s.close() } catch (_: Exception) { }
+            if (conn === s) conn = null
+        }
+    }
+}

@@ -4,6 +4,13 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 let cfg = {}, platform = 'win32', appVersion = '0.0.0';
+const QUALIDADES = {
+  jogo: { nome: 'Jogo', desc: '1080p a 60 fps, 20 Mbps. O menor atraso.' },
+  fluido: { nome: 'Fluido', desc: '1080p a 60 fps, 15 Mbps. Pra Wi-Fi mais ou menos.' },
+  nitido: { nome: 'Nítido', desc: 'Até 1440p a 30 fps, 20 Mbps. Texto e código lisinhos.' },
+  leve: { nome: 'Leve', desc: '720p a 30 fps, 6 Mbps. Wi-Fi fraco ou 2.4 GHz.' },
+  maximo: { nome: 'Máximo', desc: 'Até 4K a 60 fps, 35 Mbps. Pede rede muito boa.' },
+};
 const tvUpd = {}; // id -> { s, p, m }
 const verParts = v => String(v || '0').replace(/^v/, '').split('.').map(x => parseInt(x, 10) || 0);
 function maisNova(a, b) { const x = verParts(a), y = verParts(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; }
@@ -19,8 +26,8 @@ const UPD_PC = {
   erro: u => 'Não deu pra atualizar: ' + (u.m || 'erro'),
 };
 let tvs = [];
-let sources = [], srcTab = 'screen', selSrc = null;
-// cast = { tv, stream, sender, phase: 'conectando'|'ao-vivo'|'reconectando', userStop }
+let sources = [], selSrc = null;
+// cast = { tv, phase: 'conectando'|'ao-vivo'|'reconectando', userStop, linked }
 let cast = null;
 let retryTimer = null;
 let helperInfo = { status: 'iniciando', installer: false }, tvPads = {}, recheckTimer = null;
@@ -55,9 +62,9 @@ function renderTvs() {
     const d = el('div', 'tv' + (on ? ' on' : ''));
     const sub = [tv.ip, tv.w && tv.h ? Math.max(tv.w, tv.h) + '×' + Math.min(tv.w, tv.h) : null, 'app ' + tv.ver].filter(Boolean).join(' · ');
     d.innerHTML = `<div class="ic"></div><div class="info"><div class="name">${esc(tv.name)}</div><div class="sub">${esc(sub)}${tv.busy && !on ? ' · ocupada' : ''}</div></div>`;
-    // Modo nativo escolhido mas a TV ainda não tem: avisa no card.
-    if (platform === 'win32' && (cfg.engine || 'native') === 'native' && maisNova('0.3.0', tv.ver)) {
-      d.querySelector('.info').appendChild(el('div', 'upd-line bad', 'Pro modo nativo, atualize o app desta TV (precisa da 0.3.0). Até lá, vai no motor compatível.'));
+    // TV com app antigo (de antes do som nativo): precisa atualizar pra transmitir.
+    if (maisNova('0.4.0', tv.ver)) {
+      d.querySelector('.info').appendChild(el('div', 'upd-line bad', 'Atualize o app desta TV pra transmitir (precisa da 0.4.0).'));
     }
     // App da TV mais velho que o do PC: oferece atualizar dali mesmo.
     const u = tvUpd[tv.id];
@@ -97,8 +104,8 @@ async function loadSources() {
 function renderSources() {
   const box = $('#sources');
   box.innerHTML = '';
-  const list = sources.filter(s => (srcTab === 'screen') === s.screen);
-  if (!list.length) box.appendChild(el('p', 'hint', srcTab === 'screen' ? 'Nenhuma tela encontrada.' : 'Nenhuma janela aberta.'));
+  const list = sources.filter(s => s.screen);
+  if (!list.length) box.appendChild(el('p', 'hint', 'Nenhuma tela encontrada.'));
   list.forEach((s, i) => {
     const b = el('button', 'src' + (s.id === selSrc ? ' on' : ''));
     const nome = s.screen ? (list.length > 1 ? 'Tela ' + (i + 1) : 'Tela inteira') : s.name;
@@ -113,109 +120,70 @@ async function chooseSource(id) {
   if (id === selSrc) return;
   selSrc = id;
   renderSources();
-  if (cast && cast.native) {
-    if (!id.startsWith('screen:')) toast('No modo nativo só dá pra transmitir a tela inteira: a janela vai pela tela principal.');
-    ligarNativo();
-    return;
-  }
-  if (cast && cast.sender && cast.phase !== 'conectando') {
-    // Troca o que está passando na TV sem derrubar a conexão.
-    try {
-      const novo = await capturar(false);
-      const velho = cast.stream;
-      await cast.sender.replace(novo);
-      velho.getVideoTracks().forEach(t => t.stop());
-      const audio = velho.getAudioTracks();
-      cast.stream = new MediaStream([...novo.getVideoTracks(), ...audio]);
-      cast.sender.stream = cast.stream;
-      vigiarFim(cast.stream);
-      previa(cast.stream);
-    } catch (e) { toast('Não deu pra trocar: ' + e.message); }
-  }
+  if (cast && cast.phase !== 'conectando') ligarNativo();
 }
 
-// ---------- captura ----------
-async function capturar(comSom = true) {
-  const audioMode = comSom && platform === 'win32' ? cfg.audio : 'off';
-  await sv.pick({ id: selSrc, audio: audioMode });
-  const q = QUALIDADES[cfg.quality] || QUALIDADES.fluido;
-  return navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: q.fps, max: q.fps } },
-    audio: audioMode !== 'off' ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } : false,
-  });
+// ---------- som ----------
+// O som do Windows chega pelo getDisplayMedia ("só na TV" deixa o PC mudo), passa por um
+// AudioWorklet que corta em pedaços de 10 ms de PCM cru, e vai pra TV por uma conexão própria.
+let audioCtx = null, audioStream = null;
+async function ligarSom() {
+  desligarSom();
+  if (cfg.audio === 'off' || platform !== 'win32') return;
+  try {
+    await sv.pick({ id: selSrc, audio: cfg.audio });
+    const st = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: 1, width: 64, height: 64 },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000 },
+    });
+    st.getVideoTracks().forEach(t => t.stop()); // a imagem vai pelo FFmpeg
+    if (!st.getAudioTracks().length) { registro('som: o Windows não entregou o áudio'); return; }
+    audioStream = st;
+    audioCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    await audioCtx.audioWorklet.addModule('audio-worklet.js');
+    const src = audioCtx.createMediaStreamSource(st);
+    const node = new AudioWorkletNode(audioCtx, 'sv-pcm', { channelCount: 2, channelCountMode: 'explicit' });
+    node.port.onmessage = e => sv.audio(e.data);
+    const mudo = audioCtx.createGain(); mudo.gain.value = 0; // o worklet precisa estar ligado na saída pra rodar
+    src.connect(node); node.connect(mudo); mudo.connect(audioCtx.destination);
+    registro('som: capturando (' + (cfg.audio === 'tv' ? 'só na TV' : 'no PC e na TV') + ')');
+  } catch (e) { registro('som: ' + e.message); }
 }
-
-function vigiarFim(stream) {
-  const v = stream.getVideoTracks()[0];
-  if (v) v.onended = () => { if (cast && cast.stream === stream) { toast('A janela que estava passando fechou.'); stopCast(true); } };
+function desligarSom() {
+  if (audioStream) { audioStream.getTracks().forEach(t => t.stop()); audioStream = null; }
+  if (audioCtx) { try { audioCtx.close(); } catch { } audioCtx = null; }
 }
 
 // ---------- prévia ----------
-// Uma foto por segundo, não vídeo ao vivo: com o app aberto na tela que está sendo transmitida,
-// a prévia ao vivo vira um espelho infinito que muda 60 vezes por segundo e pesa pra TV.
-let previaTimer = null, previaVideo = null;
-function previa(stream) {
-  clearInterval(previaTimer); previaTimer = null;
-  const img = $('#preview');
-  if (previaVideo) { previaVideo.srcObject = null; previaVideo = null; }
-  if (!stream) { img.removeAttribute('src'); $('#previewOff').classList.remove('hidden'); $('#previewOff').textContent = 'Nada sendo transmitido.'; return; }
-  $('#previewOff').classList.add('hidden');
-  const v = previaVideo = document.createElement('video');
-  v.muted = true; v.srcObject = new MediaStream(stream.getVideoTracks()); v.play().catch(() => { });
-  const cv = document.createElement('canvas');
-  const foto = () => {
-    if (!v.videoWidth) return;
-    cv.width = 480; cv.height = Math.round(480 * v.videoHeight / v.videoWidth);
-    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
-    img.src = cv.toDataURL('image/jpeg', 0.7);
-  };
-  setTimeout(foto, 300);
-  previaTimer = setInterval(foto, 1000);
-}
-
-// ---------- motor de vídeo ----------
-// Nativo: FFmpeg + encoder da placa de vídeo -> decodificador nativo da TV (menor atraso).
-// Compatível: WebRTC (funciona em qualquer coisa, mas com mais atraso).
-const usaNativo = tv => platform === 'win32' && (cfg.engine || 'native') === 'native' && !maisNova('0.3.0', tv.ver);
-
-async function ligarNativo() {
-  const c = cast;
-  if (!c || !c.native) return;
-  try {
-    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality });
-    if (r) registro('modo nativo: tela ' + (r.idx + 1) + ' (' + r.screenH + 'p)');
-  } catch (e) { registro('modo nativo: ' + e.message); toast('Modo nativo: ' + e.message); }
-}
-
-function previaNativa() {
-  previa(null);
+function previaTexto(t) {
+  $('#preview').removeAttribute('src');
   $('#previewOff').classList.remove('hidden');
-  $('#previewOff').textContent = 'Modo Jogo nativo: a imagem vai direto da placa de vídeo pra TV.';
+  $('#previewOff').textContent = t;
 }
 
 // ---------- transmitir ----------
+// Imagem: FFmpeg + encoder da placa de vídeo -> decodificador nativo da TV.
+// Som: PCM cru -> AudioTrack de baixa latência na TV. Controle e mouse: conexão de controle.
+async function ligarNativo() {
+  const c = cast;
+  if (!c) return;
+  try {
+    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality });
+    if (r) registro('tela ' + (r.idx + 1) + ' (' + r.screenH + 'p), qualidade ' + cfg.quality);
+  } catch (e) { registro('vídeo: ' + e.message); toast(e.message); }
+}
+
 async function castTo(tv) {
   if (cast) await stopCast(true);
   tv = tvs.find(t => t.id === tv.id) || tv; // dados mais novos da TV (versão, tamanho)
-  if (!selSrc) { toast('Escolha uma tela ou janela primeiro.'); return; }
-  cast = { tv, phase: 'conectando', userStop: false, linked: false, native: usaNativo(tv) };
-  registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')' + (cast.native ? ' no modo nativo' : ''));
-  if (!cast.native && (cfg.engine || 'native') === 'native' && platform === 'win32') registro('o app desta TV é anterior à 0.3.0: usando o modo compatível (atualize a TV)');
+  if (platform !== 'win32') { toast('O ShareVision transmite só a partir do Windows.'); return; }
+  if (maisNova('0.4.0', tv.ver)) { toast('Atualize o app desta TV primeiro (botão "Atualizar a TV" no card dela).'); return; }
+  if (!selSrc) { toast('Escolha uma tela primeiro.'); return; }
+  cast = { tv, phase: 'conectando', userStop: false, linked: false };
+  registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')');
   renderTvs();
+  previaTexto('Conectando…');
   try {
-    if (cast.native) {
-      // No nativo a imagem sai pelo FFmpeg; daqui só o som (se tiver).
-      if (cfg.audio !== 'off') {
-        const st = await capturar(true);
-        st.getVideoTracks().forEach(t => t.stop());
-        cast.stream = new MediaStream(st.getAudioTracks());
-      } else cast.stream = new MediaStream();
-      previaNativa();
-    } else {
-      cast.stream = await capturar(true);
-      vigiarFim(cast.stream);
-      previa(cast.stream);
-    }
     await conectar();
   } catch (e) {
     toast(e.message || String(e));
@@ -223,60 +191,25 @@ async function castTo(tv) {
   }
 }
 
-// Liga o TCP com a TV (uma vez por transmissão) e negocia o WebRTC por cima dele.
+// Conexão de controle com a TV (comandos, controle, mouse), depois imagem e som.
 async function conectar() {
   const c = cast;
   if (!c.linked) {
-    c.hiWait = new Promise(r => { c.hiResolve = r; });
     await sv.connect(c.tv.id);
     if (cast !== c) return;
     c.linked = true;
-    // Espera a TV contar o que ela decodifica no chip (versões antigas não contam: segue depois de 2 s).
-    const hi = await Promise.race([c.hiWait, new Promise(r => setTimeout(() => r(null), 2000))]);
-    if (hi && hi.codecs) {
-      c.tvCaps = hi.codecs;
-      registro('TV decodifica: ' + hi.codecs.map(x => x.c + (x.rtc ? '' : ' (sem webrtc)') + (x.hw ? ' no chip' : x.hw === false ? ' no processador' : ' ?')).join(', '));
-    }
   }
-  await negociar();
-}
-
-async function negociar() {
-  const c = cast;
-  if (!c) return;
-  c.sender = c.sender || new Sender({
-    send: m => sv.sigSend(m),
-    onState: st => {
-      if (cast !== c) return;
-      registro('conexão: ' + st);
-      if (st === 'connected') { c.falhas = 0; c.phase = 'ao-vivo'; sv.casting({ on: true, label: c.tv.name }); renderTvs(); }
-      if (st === 'failed') perdeu();
-    },
-    onStats: st => { if (!c.native) renderStats(st); },
-    log: registro,
-    // Fila grande na TV: renegocia (zera o que estava acumulado) já no degrau mais leve.
-    onFlush: () => { if (cast === c && !c.native) negociar().catch(e => registro('limpar: ' + e.message)); },
-    onInput: m => {
-      if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
-      if (m.t === 'px') { delete tvPads[m.i]; renderPads(); }
-      sv.input(m);
-    },
-  });
-  const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
-  await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h }, c.tvCaps);
-  if (c.native && !c.nativeOn) { c.nativeOn = true; ligarNativo(); }
+  await ligarNativo();
+  if (!audioCtx) ligarSom();
 }
 
 function perdeu() {
   if (!cast || cast.userStop || cast.phase === 'reconectando') return;
   if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
-  if (cast.sender) cast.sender.stopPeer();
   sv.input({ t: 'off' });
-  if (cast.native) { sv.nativeStop(); cast.nativeOn = false; }
+  sv.nativeStop();
   cast.phase = 'reconectando';
-  cast.falhas = (cast.falhas || 0) + 1;
-  // Depois de algumas tentativas pelo mesmo TCP, derruba e liga de novo do zero.
-  if (cast.falhas > 2 && cast.linked) { cast.linked = false; sv.sigClose(); }
+  cast.linked = false;
   renderTvs();
   clearTimeout(retryTimer);
   const tentar = async () => {
@@ -284,7 +217,7 @@ function perdeu() {
     const tv = tvs.find(t => t.id === cast.tv.id);
     if (tv) {
       cast.tv = tv;
-      try { await conectar(); return; } catch (e) { registro('reconectar: ' + e.message); cast && (cast.linked = false); }
+      try { await conectar(); return; } catch (e) { registro('reconectar: ' + e.message); if (cast) cast.linked = false; }
     }
     retryTimer = setTimeout(tentar, 2500);
   };
@@ -295,7 +228,7 @@ const LOGS = [];
 function registro(m) {
   console.log('[sv]', m);
   LOGS.push(new Date().toTimeString().slice(0, 8) + '  ' + m);
-  if (LOGS.length > 60) LOGS.shift();
+  if (LOGS.length > 80) LOGS.shift();
   const box = $('#log');
   if (box) { box.textContent = LOGS.join('\n'); box.scrollTop = box.scrollHeight; }
 }
@@ -307,63 +240,24 @@ async function stopCast(byUser) {
   c.userStop = !!byUser;
   cast = null;
   registro('transmissão parada');
-  if (c.sender) c.sender.stop(); else if (c.stream) c.stream.getTracks().forEach(t => t.stop());
-  if (c.native) sv.nativeStop();
+  desligarSom();
+  sv.nativeStop();
   sv.sigClose();
   sv.casting({ on: false });
   sv.input({ t: 'off' });
   tvPads = {}; renderPads();
-  previa(null);
+  previaTexto('Nada sendo transmitido.');
   $('#stats').innerHTML = '';
   renderTvs();
 }
 
-// Quando muda qualidade ou codec no meio da transmissão, renegocia com o mesmo vídeo
-// pela mesma conexão com a TV (sem desligar e ligar de novo).
 async function reiniciarPeer() {
-  if (!cast || !cast.sender || cast.phase === 'conectando') return;
-  if (cast.native) { registro('modo nativo: nova qualidade (' + cfg.quality + ')'); ligarNativo(); return; }
-  registro('renegociando (' + cfg.quality + ', ' + cfg.codec + ')');
-  try { await conectar(); } catch (e) { toast(e.message); }
-}
-
-// Som mudou: captura de novo (o modo do som é escolhido na captura) e renegocia.
-async function recapturar() {
   if (!cast || cast.phase === 'conectando') return;
-  const c = cast;
-  try {
-    const novo = await capturar(true);
-    if (cast !== c) { novo.getTracks().forEach(t => t.stop()); return; }
-    const velho = c.stream;
-    c.stream = novo;
-    vigiarFim(novo);
-    previa(novo);
-    velho.getTracks().forEach(t => t.stop());
-    await conectar();
-  } catch (e) { toast('Não deu pra trocar o som: ' + e.message); }
+  registro('nova qualidade: ' + cfg.quality);
+  ligarNativo();
 }
 
 // ---------- estatísticas ----------
-function renderStats(s) {
-  if (!cast) return;
-  const box = $('#stats');
-  const tv = s.tv || {};
-  const item = (k, v, big) => `<div class="stat${big ? ' big' : ''}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
-  const lat = s.latency ? Math.round(s.latency) + ' <small>ms (estimado)</small>' : '<small>medindo…</small>';
-  const enc = s.encoder ? (s.hw ? 'placa de vídeo' : /openh264|libvpx|libaom|dav1d/i.test(s.encoder) ? 'processador' : s.encoder) : '…';
-  const limite = { cpu: 'processador no limite', bandwidth: 'rede no limite' }[s.limit];
-  box.innerHTML =
-    item('Atraso tela do PC → TV', lat, true) +
-    item('Resolução', s.w ? `${s.w}×${s.h}` : '…') +
-    item('Quadros por segundo', `${Math.round(s.fps || 0)} <small>→ TV ${Math.round(tv.fps || 0)}</small>`) +
-    item('Banda', s.mbps != null ? s.mbps.toFixed(1) + ' <small>Mbps</small>' : '…') +
-    item('Codec', `${s.codec || '…'} <small>PC: ${enc} · TV: ${tv.decoder ? (tv.hw === false ? 'processador' : tv.hw ? 'chip' : '?') : '…'}</small>`) +
-    item('Rede (ida e volta)', s.rtt != null ? Math.round(s.rtt) + ' <small>ms</small>' : '…') +
-    item('Perdas na TV', tv.lost != null ? tv.lost + ' <small>pacotes</small>' : '…') +
-    (s.ajuste ? `<div class="stat big"><div class="k">Ajuste automático</div><div class="v" style="font-size:14px">${esc(s.ajuste)} <small>(a TV não dava conta)</small></div></div>` : '') +
-    (limite ? `<div class="stat big"><div class="k">Aviso</div><div class="v" style="font-size:14px">${limite}</div></div>` : '');
-}
-
 function renderStatsNativo(s) {
   if (!cast) return;
   const tv = s.tv || {};
@@ -392,23 +286,6 @@ function renderQuality() {
   $('#qualityDesc').textContent = (QUALIDADES[cfg.quality] || QUALIDADES.fluido).desc;
 }
 
-const ENGINE_DESC = {
-  native: 'Nativo: placa de vídeo do PC e chip da TV, sem navegador no meio. Menor atraso, pra jogar. Só tela inteira.',
-  webrtc: 'Compatível: o motor antigo (WebRTC). Mais atraso, mas transmite janelas e funciona fora do Windows.',
-};
-function renderEngine() {
-  const e = cfg.engine || 'native';
-  document.querySelectorAll('#engine button').forEach(b => {
-    b.classList.toggle('on', b.dataset.v === e);
-    b.onclick = async () => {
-      if (b.dataset.v === (cfg.engine || 'native')) return;
-      cfg = await sv.setCfg({ engine: b.dataset.v }); renderEngine();
-      if (cast) { const tv = cast.tv; await stopCast(true); castTo(tv); }
-    };
-  });
-  $('#engineDesc').textContent = platform === 'win32' ? ENGINE_DESC[e] : 'O modo nativo só existe no Windows.';
-}
-
 const AUDIO_DESC = {
   tv: 'O som sai só na TV. O PC fica mudo enquanto transmite.',
   both: 'O som sai no PC e na TV ao mesmo tempo.',
@@ -419,7 +296,7 @@ function renderAudio() {
     b.classList.toggle('on', b.dataset.v === cfg.audio);
     b.onclick = async () => {
       cfg = await sv.setCfg({ audio: b.dataset.v }); renderAudio();
-      recapturar();
+      if (cast) ligarSom();
     };
   });
   $('#audioDesc').textContent = platform === 'win32' ? AUDIO_DESC[cfg.audio] : 'O som do PC só pode ser capturado no Windows.';
@@ -493,16 +370,9 @@ function renderPads() {
   cfg = i.cfg; platform = i.testNative ? 'win32' : i.platform; appVersion = i.version;
   $('#ver').textContent = 'ShareVision ' + i.version;
   $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
-  renderQuality(); renderAudio(); renderEngine(); renderUpdate(i.update);
-  $('#codec').value = cfg.codec;
-  $('#codec').onchange = async e => { cfg = await sv.setCfg({ codec: e.target.value }); reiniciarPeer(); };
+  renderQuality(); renderAudio(); renderUpdate(i.update);
   $('#autoReconnect').checked = cfg.autoReconnect;
   $('#autoReconnect').onchange = async e => { cfg = await sv.setCfg({ autoReconnect: e.target.checked }); };
-  document.querySelectorAll('.src-tabs button').forEach(b => b.onclick = () => {
-    srcTab = b.dataset.tab;
-    document.querySelectorAll('.src-tabs button').forEach(x => x.classList.toggle('on', x === b));
-    renderSources();
-  });
   $('#refreshSrc').onclick = loadSources;
   $('#refreshTvs').onclick = () => sv.refreshTvs();
   $('#addIp').onclick = async () => {
@@ -524,18 +394,17 @@ function renderPads() {
   sv.onSig(m => {
     if (!cast) return;
     if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
-    if (m.t === 'failed') { registro('a TV disse que a conexão falhou'); perdeu(); return; }
-    if (m.t === 'hi') { if (cast.hiResolve) cast.hiResolve(m); return; }
+
     if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
     if (m.t === 'px') { if (tvPads[m.i]) tvPads[m.i] = tvPads[m.i].replace(/ \(desligado\)$/, '') + ' (desligado)'; renderPads(); return; }
-    if (cast.sender) cast.sender.handle(m);
+    if (m.t === 'log') registro('TV: ' + m.m);
   });
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
   sv.onMainLog(m => registro(m));
   sv.onNative(ev => {
-    if (!cast || !cast.native) return;
+    if (!cast) return;
     if (ev.kind === 'log') registro(ev.m);
     if (ev.kind === 'stats') renderStatsNativo(ev);
     if (ev.kind === 'state') {
@@ -546,15 +415,14 @@ function renderPads() {
           : ev.etapa === 'extraindo' ? 'Instalando o FFmpeg…' : 'Preparando o motor de vídeo…';
       }
       if (ev.s === 'ao-vivo') {
-        previaNativa();
+        previaTexto('A imagem vai direto da placa de vídeo pra TV.');
         cast.phase = 'ao-vivo'; sv.casting({ on: true, label: cast.tv.name }); renderTvs();
-        registro('modo nativo no ar: ' + ev.enc);
+        registro('no ar: ' + ev.enc);
       }
-      if (ev.s === 'erro') { registro('modo nativo: ' + ev.m); toast('Modo nativo: ' + ev.m); }
+      if (ev.s === 'erro') { registro('vídeo: ' + ev.m); toast(ev.m); }
     }
   });
   sv.onHelper(h => { helperInfo = h; renderHelper(); });
-  sv.onRumble(r => { if (cast && cast.sender) cast.sender.sendTv({ t: 'rumble', i: r.i, l: r.l, s: r.s }); });
   helperInfo = await sv.helper(); renderHelper();
 
   renderTvs();

@@ -8,14 +8,11 @@
 
 ## What it does
 
-- **Native Game mode** (Windows): the screen is captured straight from the GPU and encoded to H.264 by its hardware encoder (NVENC, AMF or Quick Sync); the TV decodes it on its video chip in low-latency mode and draws it directly, no browser in between. FFmpeg is downloaded automatically the first time (~100 MB). The **Compatible** engine (WebRTC) is still there for streaming single windows.
+- **Native Game mode** (Windows): the screen is captured straight from the GPU and encoded to H.264 by its hardware encoder (NVENC, AMF or Quick Sync); the TV decodes it on its video chip in low-latency mode and draws it directly, no browser in between. FFmpeg is downloaded automatically the first time (~100 MB). Sound goes the same way: raw PCM over its own connection, played by the TV in low-latency mode.
 
 - **Finds TVs on its own**: open ShareVision on the TV and it shows up on the PC
-- **Whole screen or a single window**, switchable while streaming
 - **PC sound on the TV**, optionally muting the PC
-- **Low latency**: WebRTC with H.264 encoded by your GPU and decoded by the TV's video chip. The PC app shows the estimated screen-to-screen delay live.
-- **Game mode**: 1080p60 tuned for the lowest delay. The TV switches to its own game mode (ALLM), Wi-Fi power saving is turned off on the TV, and video never waits for audio sync.
-- **Quality presets**: Smooth (1080p60), Sharp (up to 1440p for text), Light (720p for weak Wi-Fi), Max (up to 4K60)
+- **Quality presets**: Game (1080p60, 20 Mbps), Smooth, Sharp (up to 1440p for text), Light (720p), Max (up to 4K60)
 - **Controllers paired to the TV become an Xbox controller on the PC** (up to 4, with rumble), so any game works. Needs the ViGEmBus driver once; the app offers to install it.
 - **TV remote as a PC mouse**: arrows move (accelerating), OK clicks, hold OK for right click, play/pause controls music
 - **Reconnects by itself** if the TV drops
@@ -51,11 +48,9 @@ For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
 
 **Native Game mode:** FFmpeg captures with `ddagrab` (Desktop Duplication) and encodes on the GPU's encoder with a lowest-latency preset (no B-frames, CBR with a ~2-frame buffer). Output is FLV because each tag is exactly one frame, so the PC sends every frame to the TV (TCP port 47813) the moment the encoder emits it. On the TV, `MediaCodec` runs with `KEY_LOW_LATENCY` plus each chip vendor's low-latency keys, rendering into a `SurfaceView` under the page. Controller, mouse and rumble travel over the control connection (TCP 47812), straight between Android and the Windows helper.
 
-**Compatible engine:**
 
 1. **Discovery:** the PC broadcasts `{"t":"find"}` over UDP port 47810 and each TV answers with its name, version and screen size. Only the PC asks, so Windows doesn't need a firewall exception.
-2. **Signaling:** the PC opens a TCP connection to the TV (port 47812) and they exchange newline-delimited JSON (offer, answer, ICE). The TV is the server, again to stay clear of the PC firewall.
-3. **Media:** WebRTC straight between them. The PC prefers H.264 and starts at a high bitrate. The TV asks for zero jitter buffer and stereo Opus. The receiver is a web page inside a native WebView shell (`android/app/src/main/assets`).
+2. **Signaling:** the PC opens a TCP connection to the TV (port 47812) and they exchange newline-delimited JSON (commands, controller, mouse, stats). The TV is the server, again to stay clear of the PC firewall.
 
 The `.jks` signing key is committed on purpose so CI can sign every version with the same key (Android refuses updates signed with a different one).
 

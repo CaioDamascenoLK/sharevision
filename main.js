@@ -381,6 +381,7 @@ ipcMain.on('open', (e, url) => shell.openExternal(url));
 ipcMain.on('input', (e, m) => onInput(m));
 ipcMain.handle('tv:update', (e, id) => updateTv(id));
 ipcMain.handle('native:start', (e, o) => startNativo(o));
+ipcMain.on('audio', (e, buf) => { if (nativo) nativo.sendAudio(Buffer.from(buf)); });
 ipcMain.handle('native:stop', () => { if (nativo) nativo.stop(); return true; });
 ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
 ipcMain.handle('helper:restart', () => { restartHelper(); return true; });

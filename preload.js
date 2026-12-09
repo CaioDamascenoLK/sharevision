@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('sv', {
   updateTv: id => ipcRenderer.invoke('tv:update', id),
   nativeStart: o => ipcRenderer.invoke('native:start', o),
   nativeStop: () => ipcRenderer.invoke('native:stop'),
+  audio: buf => ipcRenderer.send('audio', buf),
   onNative: on('native'),
   onMainLog: on('mainlog'),
   onTvUpdate: on('tvupd'),
