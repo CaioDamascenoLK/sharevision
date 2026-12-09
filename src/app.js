@@ -527,7 +527,7 @@ function renderPads() {
     if (m.t === 'failed') { registro('a TV disse que a conexão falhou'); perdeu(); return; }
     if (m.t === 'hi') { if (cast.hiResolve) cast.hiResolve(m); return; }
     if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
-    if (m.t === 'px') { delete tvPads[m.i]; renderPads(); return; }
+    if (m.t === 'px') { if (tvPads[m.i]) tvPads[m.i] = tvPads[m.i].replace(/ \(desligado\)$/, '') + ' (desligado)'; renderPads(); return; }
     if (cast.sender) cast.sender.handle(m);
   });
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });

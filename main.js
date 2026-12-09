@@ -283,21 +283,22 @@ function onInput(m) {
     case 'p': {
       const v = m.v || [];
       const slot = int(v[0], 0, 3);
-      if (padOffTimers[slot]) { clearTimeout(padOffTimers[slot]); padOffTimers[slot] = null; mainLog('controle ' + (slot + 1) + ' voltou'); }
+      if (padOffTimers[slot]) { padOffTimers[slot] = null; mainLog('controle ' + (slot + 1) + ' voltou'); }
       helperSend(['P', int(v[0], 0, 3), int(v[1], 0, 0xffff), int(v[2], -32768, 32767), int(v[3], -32768, 32767),
         int(v[4], -32768, 32767), int(v[5], -32768, 32767), int(v[6], 0, 255), int(v[7], 0, 255)].join(' '));
       break;
     }
     case 'px': {
-      // O Bluetooth do controle às vezes "cochila" e o Android diz que ele saiu. Só desliga o
-      // controle virtual se ele não voltar em 15 s: assim o jogo nem percebe o cochilo.
+      // O controle desligou sozinho (economia de bateria) ou o Bluetooth caiu. O controle virtual
+      // do PC continua conectado, só com tudo solto: quando ele voltar, cai no mesmo lugar e o jogo
+      // nem percebe. Só desliga de verdade quando a transmissão para.
       const i = int(m.i, 0, 3);
-      clearTimeout(padOffTimers[i]);
-      mainLog('controle ' + (i + 1) + ' sumiu da TV (esperando 15 s ele voltar)');
-      padOffTimers[i] = setTimeout(() => { helperSend('X ' + i); mainLog('controle ' + (i + 1) + ' não voltou: desligado no PC'); }, 15000);
+      helperSend(['P', i, 0, 0, 0, 0, 0, 0, 0].join(' '));
+      padOffTimers[i] = true;
+      mainLog('controle ' + (i + 1) + ' desligou na TV (o controle virtual continua no PC, esperando ele voltar)');
       break;
     }
-    case 'off': for (let i = 0; i < 4; i++) { clearTimeout(padOffTimers[i]); helperSend('X ' + i); } break;
+    case 'off': for (let i = 0; i < 4; i++) { padOffTimers[i] = null; helperSend('X ' + i); } break;
     case 'mm': helperSend('M ' + int(m.dx, -500, 500) + ' ' + int(m.dy, -500, 500)); break;
     case 'mb': helperSend('B ' + (['l', 'r', 'm'].includes(m.b) ? m.b : 'l') + ' ' + (m.d ? 1 : 0)); break;
     case 'wh': helperSend('W ' + int(m.d, -1200, 1200)); break;
