@@ -265,7 +265,7 @@ class NativeStream extends EventEmitter {
     const s = this.asock;
     if (!s || s.destroyed || s.connecting) return;
     // Rede engasgou: melhor perder 10 ms de som do que deixar o som ficar pra trás da imagem.
-    if (s.writableLength > 48000 * 4 * 0.12) return;
+    if (s.writableLength > 48000 * 4 * 0.06) return;
     const h = Buffer.alloc(5);
     h.writeUInt32BE(pcm.length, 0);
     h[4] = 1;

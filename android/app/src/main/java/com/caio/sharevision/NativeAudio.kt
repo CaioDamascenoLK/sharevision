@@ -26,7 +26,7 @@ class NativeAudio(private val act: MainActivity) {
         const val PORT = 47814
         const val RATE = 48000
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
-        const val MAX_ATRASO_MS = 90 // passou disso, pula pra alcançar
+        const val MAX_ATRASO_MS = 50 // passou disso, pula pra alcançar
     }
 
     @Volatile private var running = false
@@ -67,7 +67,7 @@ class NativeAudio(private val act: MainActivity) {
 
     private fun track(): AudioTrack {
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val size = maxOf(min, RATE * BYTES_PER_FRAME * 30 / 1000) // pelo menos 30 ms
+        val size = maxOf(min, RATE * BYTES_PER_FRAME * 20 / 1000) // pelo menos 20 ms
         val b = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)

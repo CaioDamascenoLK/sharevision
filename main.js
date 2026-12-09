@@ -256,6 +256,7 @@ function startHelper() {
       else if (l.startsWith('R ')) {
         // Vibração pedida pelo jogo: direto pra TV pela conexão de controle.
         const [, pi, big, small] = l.split(' ');
+        if (cfg.rumble === false) continue;
         if (sock) { try { sock.write(JSON.stringify({ t: 'rumble', i: +pi, l: +big, s: +small }) + '\n'); } catch { } }
       }
       else if (l) console.log('[ajudante]', l);

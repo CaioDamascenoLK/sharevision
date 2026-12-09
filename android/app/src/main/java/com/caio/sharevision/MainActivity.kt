@@ -85,6 +85,7 @@ class MainActivity : Activity() {
     }
     private val pads = Array(4) { Pad() }
     private var flushPosted = false
+    private val vibrando = BooleanArray(4)
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -598,7 +599,10 @@ class MainActivity : Activity() {
         val vib: Vibrator = if (Build.VERSION.SDK_INT >= 31) dev.vibratorManager.defaultVibrator else dev.vibrator
         if (!vib.hasVibrator()) return
         val amp = maxOf(large, small).coerceIn(0, 255)
-        if (amp == 0) { vib.cancel(); return }
+        // Só manda "parar" se estava vibrando de verdade: o Windows manda "vibração zero" quando o
+        // controle virtual aparece, e alguns controles paralelos desligam ao receber esse comando.
+        if (amp == 0) { if (vibrando[slot]) { vibrando[slot] = false; vib.cancel() }; return }
+        vibrando[slot] = true
         if (Build.VERSION.SDK_INT >= 26) vib.vibrate(VibrationEffect.createOneShot(1500, amp.coerceAtLeast(1)))
         else vib.vibrate(1500)
     }

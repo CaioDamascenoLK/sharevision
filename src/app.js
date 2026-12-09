@@ -371,6 +371,8 @@ function renderPads() {
   $('#ver').textContent = 'ShareVision ' + i.version;
   $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
   renderQuality(); renderAudio(); renderUpdate(i.update);
+  $('#rumble').checked = cfg.rumble !== false;
+  $('#rumble').onchange = async e => { cfg = await sv.setCfg({ rumble: e.target.checked }); };
   $('#autoReconnect').checked = cfg.autoReconnect;
   $('#autoReconnect').onchange = async e => { cfg = await sv.setCfg({ autoReconnect: e.target.checked }); };
   $('#refreshSrc').onclick = loadSources;
