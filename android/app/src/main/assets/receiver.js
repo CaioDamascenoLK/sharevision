@@ -25,6 +25,32 @@ const SV = (() => {
   let pc = null, session = null, pcName = '', playing = false, statsTimer = null, prev = null, overlayOn = false, lastBack = 0, msgTimer = null;
   let update = null, updating = false, lastStats = null;
 
+  // Quais codecs esta TV decodifica no chip de vídeo (rápido) e quais só no processador (lento).
+  const TESTES = [
+    { c: 'H264', mime: 'video/H264', mse: 'video/mp4; codecs="avc1.42E01F"' },
+    { c: 'VP9', mime: 'video/VP9', mse: 'video/webm; codecs="vp09.00.10.08"' },
+    { c: 'AV1', mime: 'video/AV1', mse: 'video/mp4; codecs="av01.0.04M.08"' },
+    { c: 'VP8', mime: 'video/VP8', mse: 'video/webm; codecs="vp8"' },
+  ];
+  const codecsP = (async () => {
+    let rtc = [];
+    try { rtc = (RTCRtpReceiver.getCapabilities('video') || { codecs: [] }).codecs.map(x => x.mimeType.toLowerCase()); } catch { }
+    const out = [];
+    for (const t of TESTES) {
+      const r = { c: t.c, rtc: rtc.includes(t.mime.toLowerCase()), hw: null };
+      try {
+        const cfg = { width: 1920, height: 1080, bitrate: 15e6, framerate: 60 };
+        let info = null;
+        try { info = await navigator.mediaCapabilities.decodingInfo({ type: 'webrtc', video: { contentType: t.mime, ...cfg } }); } catch { }
+        if (!info || !info.supported) info = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: { contentType: t.mse, ...cfg } });
+        if (info && info.supported) r.hw = !!info.powerEfficient;
+      } catch { }
+      out.push(r);
+    }
+    return out;
+  })();
+  codecsP.then(c => log('codecs: ' + c.map(x => x.c + (x.rtc ? '' : '(sem webrtc)') + (x.hw ? ' chip' : x.hw === false ? ' processador' : ' ?')).join(', ')));
+
   function refreshInfo() {
     try { info = JSON.parse(A.info()); } catch { info = {}; }
     $('#tvName').textContent = info.name || 'TV';
@@ -223,7 +249,7 @@ const SV = (() => {
       case 'hello':
         pcName = m.pc || 'PC';
         refreshInfo();
-        send({ t: 'hi', name: info.name, ver: info.ver, w: info.w, h: info.h });
+        codecsP.then(codecs => send({ t: 'hi', name: info.name, ver: info.ver, w: info.w, h: info.h, codecs }));
         if (!playing) setReady('Conectando com ' + pcName + '…', true);
         break;
       case 'offer': onOffer(m).catch(e => { log('offer: ' + e.message); msg('Erro ao conectar: ' + e.message, 5000); }); break;
@@ -310,12 +336,18 @@ const SV = (() => {
   }
 
   // Controle remoto como mouse: setinhas mexem (acelerando), OK clica, segurar OK = botão direito.
-  const held = new Set();
-  let moveTimer = null, moveT0 = 0, okTimer = null, okLong = false;
+  // Alguns controles (HDMI-CEC) mandam "apertou/soltou" repetido enquanto você segura: um "soltou"
+  // muito rápido não para o cursor na hora, espera um pouquinho pra ver se vem outro "apertou".
+  const held = new Map(); // tecla -> segura até (ms) ou Infinity
+  let moveTimer = null, moveT0 = 0, okTimer = null, lastMove = 0;
+  const downAt = {}, upAt = {};
   function click(b) { sendRel({ t: 'mb', b, d: 1 }); sendRel({ t: 'mb', b, d: 0 }); }
   function moveTick() {
-    const t = (performance.now() - moveT0) / 1000;
-    const v = Math.round(Math.min(34, 3 + t * t * 45));
+    const now = performance.now();
+    for (const [k, ate] of held) if (ate < now) held.delete(k);
+    if (!held.size) { clearInterval(moveTimer); moveTimer = null; lastMove = now; return; }
+    const t = (now - moveT0) / 1000;
+    const v = Math.round(Math.min(40, 9 + t * 60));
     let dx = 0, dy = 0;
     if (held.has('left')) dx -= v;
     if (held.has('right')) dx += v;
@@ -333,10 +365,12 @@ const SV = (() => {
   }
   function rk(k, down) {
     if (!playing) return;
+    const now = performance.now();
     switch (k) {
       case 'ok':
-        if (down) { okLong = false; clearTimeout(okTimer); okTimer = setTimeout(() => { okLong = true; click('r'); }, 550); }
-        else { clearTimeout(okTimer); if (!okLong) click('l'); }
+        // Clica na hora que aperta; segurando, também abre o botão direito.
+        if (down) { click('l'); clearTimeout(okTimer); okTimer = setTimeout(() => click('r'), 600); }
+        else clearTimeout(okTimer);
         return;
       case 'play': if (down) sendRel({ t: 'key', vk: 179 }); return;
       case 'next': if (down) sendRel({ t: 'key', vk: 176 }); return;
@@ -345,9 +379,22 @@ const SV = (() => {
       case 'wheeldown': if (down) sendRel({ t: 'wh', d: -240 }); return;
       case 'panel': if (down) togglePanel(); return;
     }
-    if (down) held.add(k); else held.delete(k);
-    if (held.size && !moveTimer) { moveT0 = performance.now(); moveTick(); moveTimer = setInterval(moveTick, 16); }
-    if (!held.size) { clearInterval(moveTimer); moveTimer = null; }
+    if (down) {
+      downAt[k] = now;
+      held.set(k, Infinity);
+      if (!moveTimer) {
+        // Continua a aceleração se tinha acabado de mexer (controle que manda toques repetidos).
+        if (now - lastMove > 250) moveT0 = now;
+        moveTick();
+        moveTimer = setInterval(moveTick, 16);
+      }
+    } else {
+      // Toque rápido logo depois de outro toque rápido = controle mandando repetição: segue andando.
+      // Um toque isolado anda só um pouquinho (bom pra mirar).
+      const curto = now - (downAt[k] || 0) < 90;
+      if (curto && now - (upAt[k] || 0) < 300) held.set(k, now + 140); else held.delete(k);
+      upAt[k] = now;
+    }
   }
 
   // Fora da transmissão, OK instala a atualização.

@@ -120,7 +120,7 @@ async function chooseSource(id) {
       cast.stream = new MediaStream([...novo.getVideoTracks(), ...audio]);
       cast.sender.stream = cast.stream;
       vigiarFim(cast.stream);
-      $('#preview').srcObject = cast.stream;
+      previa(cast.stream);
     } catch (e) { toast('Não deu pra trocar: ' + e.message); }
   }
 }
@@ -141,6 +141,29 @@ function vigiarFim(stream) {
   if (v) v.onended = () => { if (cast && cast.stream === stream) { toast('A janela que estava passando fechou.'); stopCast(true); } };
 }
 
+// ---------- prévia ----------
+// Uma foto por segundo, não vídeo ao vivo: com o app aberto na tela que está sendo transmitida,
+// a prévia ao vivo vira um espelho infinito que muda 60 vezes por segundo e pesa pra TV.
+let previaTimer = null, previaVideo = null;
+function previa(stream) {
+  clearInterval(previaTimer); previaTimer = null;
+  const img = $('#preview');
+  if (previaVideo) { previaVideo.srcObject = null; previaVideo = null; }
+  if (!stream) { img.removeAttribute('src'); $('#previewOff').classList.remove('hidden'); return; }
+  $('#previewOff').classList.add('hidden');
+  const v = previaVideo = document.createElement('video');
+  v.muted = true; v.srcObject = new MediaStream(stream.getVideoTracks()); v.play().catch(() => { });
+  const cv = document.createElement('canvas');
+  const foto = () => {
+    if (!v.videoWidth) return;
+    cv.width = 480; cv.height = Math.round(480 * v.videoHeight / v.videoWidth);
+    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+    img.src = cv.toDataURL('image/jpeg', 0.7);
+  };
+  setTimeout(foto, 300);
+  previaTimer = setInterval(foto, 1000);
+}
+
 // ---------- transmitir ----------
 async function castTo(tv) {
   if (cast) await stopCast(true);
@@ -151,9 +174,7 @@ async function castTo(tv) {
   try {
     cast.stream = await capturar(true);
     vigiarFim(cast.stream);
-    $('#preview').srcObject = cast.stream;
-    $('#preview').play().catch(() => { });
-    $('#previewOff').classList.add('hidden');
+    previa(cast.stream);
     await conectar();
   } catch (e) {
     toast(e.message || String(e));
@@ -165,9 +186,16 @@ async function castTo(tv) {
 async function conectar() {
   const c = cast;
   if (!c.linked) {
+    c.hiWait = new Promise(r => { c.hiResolve = r; });
     await sv.connect(c.tv.id);
     if (cast !== c) return;
     c.linked = true;
+    // Espera a TV contar o que ela decodifica no chip (versões antigas não contam: segue depois de 2 s).
+    const hi = await Promise.race([c.hiWait, new Promise(r => setTimeout(() => r(null), 2000))]);
+    if (hi && hi.codecs) {
+      c.tvCaps = hi.codecs;
+      registro('TV decodifica: ' + hi.codecs.map(x => x.c + (x.rtc ? '' : ' (sem webrtc)') + (x.hw ? ' no chip' : x.hw === false ? ' no processador' : ' ?')).join(', '));
+    }
   }
   await negociar();
 }
@@ -185,6 +213,8 @@ async function negociar() {
     },
     onStats: renderStats,
     log: registro,
+    // Fila grande na TV: renegocia (zera o que estava acumulado) já no degrau mais leve.
+    onFlush: () => { if (cast === c) negociar().catch(e => registro('limpar: ' + e.message)); },
     onInput: m => {
       if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
       if (m.t === 'px') { delete tvPads[m.i]; renderPads(); }
@@ -192,7 +222,7 @@ async function negociar() {
     },
   });
   const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
-  await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h });
+  await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h }, c.tvCaps);
 }
 
 function perdeu() {
@@ -239,8 +269,7 @@ async function stopCast(byUser) {
   sv.casting({ on: false });
   sv.input({ t: 'off' });
   tvPads = {}; renderPads();
-  $('#preview').srcObject = null;
-  $('#previewOff').classList.remove('hidden');
+  previa(null);
   $('#stats').innerHTML = '';
   renderTvs();
 }
@@ -263,7 +292,7 @@ async function recapturar() {
     const velho = c.stream;
     c.stream = novo;
     vigiarFim(novo);
-    $('#preview').srcObject = novo;
+    previa(novo);
     velho.getTracks().forEach(t => t.stop());
     await conectar();
   } catch (e) { toast('Não deu pra trocar o som: ' + e.message); }
@@ -283,9 +312,10 @@ function renderStats(s) {
     item('Resolução', s.w ? `${s.w}×${s.h}` : '…') +
     item('Quadros por segundo', `${Math.round(s.fps || 0)} <small>→ TV ${Math.round(tv.fps || 0)}</small>`) +
     item('Banda', s.mbps != null ? s.mbps.toFixed(1) + ' <small>Mbps</small>' : '…') +
-    item('Codec', `${s.codec || '…'} <small>${enc}</small>`) +
+    item('Codec', `${s.codec || '…'} <small>PC: ${enc} · TV: ${tv.decoder ? (tv.hw === false ? 'processador' : tv.hw ? 'chip' : '?') : '…'}</small>`) +
     item('Rede (ida e volta)', s.rtt != null ? Math.round(s.rtt) + ' <small>ms</small>' : '…') +
     item('Perdas na TV', tv.lost != null ? tv.lost + ' <small>pacotes</small>' : '…') +
+    (s.ajuste ? `<div class="stat big"><div class="k">Ajuste automático</div><div class="v" style="font-size:14px">${esc(s.ajuste)} <small>(a TV não dava conta)</small></div></div>` : '') +
     (limite ? `<div class="stat big"><div class="k">Aviso</div><div class="v" style="font-size:14px">${limite}</div></div>` : '');
 }
 
@@ -417,6 +447,7 @@ function renderPads() {
     if (!cast) return;
     if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
     if (m.t === 'failed') { registro('a TV disse que a conexão falhou'); perdeu(); return; }
+    if (m.t === 'hi') { if (cast.hiResolve) cast.hiResolve(m); return; }
     if (cast.sender) cast.sender.handle(m);
   });
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });

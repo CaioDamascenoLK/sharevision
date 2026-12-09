@@ -29,6 +29,19 @@ function mexerFmtp(sdp, codecRe, extra) {
   return lines.join('\r\n');
 }
 
+// Escolhe o codec que a TV decodifica no chip de vídeo. Decodificar no processador da TV é o que
+// faz a fila crescer e o atraso ir pra vários segundos.
+function escolherCodec(caps) {
+  if (!Array.isArray(caps) || !caps.length) return { codec: 'h264', motivo: 'a TV não informou os codecs' };
+  const tem = c => caps.find(x => x.c === c && x.rtc);
+  for (const c of ['H264', 'VP9', 'AV1', 'VP8']) { const x = tem(c); if (x && x.hw) return { codec: c.toLowerCase(), motivo: 'a TV decodifica ' + c + ' no chip de vídeo', hw: true }; }
+  for (const c of ['H264', 'VP8', 'VP9']) { const x = tem(c); if (x) return { codec: c.toLowerCase(), motivo: 'a TV não tem codec no chip pra transmissão; ' + c + ' no processador dela', hw: false }; }
+  return { codec: 'h264', motivo: 'padrão' };
+}
+
+// Degraus do ajuste automático quando a TV não dá conta.
+const DEGRAUS = [null, { fps: 30 }, { fps: 30, h: 720 }, { fps: 30, h: 540 }, { fps: 24, h: 480 }];
+
 function preferirCodec(tr, codec) {
   if (!tr.setCodecPreferences || !window.RTCRtpSender || !RTCRtpSender.getCapabilities) return;
   const caps = RTCRtpSender.getCapabilities('video');
@@ -97,18 +110,32 @@ function comRefino(track) {
 }
 
 class Sender {
-  constructor({ send, onState, onStats, log, onInput }) {
+  constructor({ send, onState, onStats, log, onInput, onFlush }) {
     this.send = send; this.onState = onState || (() => { }); this.onStats = onStats || (() => { });
     this.onInput = onInput || (() => { });
+    this.onFlushCb = onFlush || null;
     this.log = log || (() => { });
-    this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.session = 0; this.tvStats = null; this.prev = null; this.timer = null;
+    this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.session = 0;
+    this.nivel = 0; this.ruim = 0; this.bom = 0; this.ultimoAjuste = 0; this.ultimaLimpeza = 0;
+    this.onFlush = null; this.tvStats = null; this.prev = null; this.timer = null;
   }
 
-  async start(stream, quality, codec, tvSize) {
+  async start(stream, quality, codec, tvSize, tvCaps) {
     this.stopPeer();
     this.stream = stream;
-    this.q = { ...(QUALIDADES[quality] || QUALIDADES.fluido) };
-    if (tvSize && tvSize.w && tvSize.h) { this.q.w = Math.min(this.q.w, Math.max(tvSize.w, tvSize.h)); this.q.h = Math.min(this.q.h, Math.min(tvSize.w, tvSize.h)); }
+    this.base = { ...(QUALIDADES[quality] || QUALIDADES.fluido) };
+    if (tvSize && tvSize.w && tvSize.h) { this.base.w = Math.min(this.base.w, Math.max(tvSize.w, tvSize.h)); this.base.h = Math.min(this.base.h, Math.min(tvSize.w, tvSize.h)); }
+    if (!codec || codec === 'auto') {
+      const e = escolherCodec(tvCaps);
+      codec = e.codec;
+      this.log('codec: ' + codec.toUpperCase() + ' (' + e.motivo + ')');
+      // Sem chip de vídeo na TV: já começa mais leve.
+      if (e.hw === false && this.nivel < 2) this.nivel = 2;
+    }
+    // Mantém o degrau do ajuste automático entre renegociações (zera quando a qualidade muda).
+    if (this.qualidade !== quality) { this.qualidade = quality; if (!(this.nivel >= 2 && tvCaps && escolherCodec(tvCaps).hw === false)) this.nivel = 0; }
+    this.q = this.comDegrau();
+    this.ruim = 0; this.ultimoAjuste = performance.now();
     const v = stream.getVideoTracks()[0];
     const a = stream.getAudioTracks()[0];
     if (v) {
@@ -137,7 +164,7 @@ class Sender {
     // sincronizar com o buffer do som (lip sync), e o vídeo aparece o mais rápido possível.
     if (v) {
       const tr = pc.addTransceiver(this.envio(v), { direction: 'sendonly', streams: [new MediaStream([this.envio(v)])] });
-      preferirCodec(tr, codec || 'auto');
+      preferirCodec(tr, codec);
     }
     if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [new MediaStream([a])] });
     // Canais de dados com a TV: "sv" rápido (controle e mouse, sem fila nem reenvio)
@@ -152,6 +179,51 @@ class Sender {
     this.send({ t: 'offer', s: sess, sdp: pc.localDescription.sdp, q: { w: this.q.w, h: this.q.h, fps: this.q.fps } });
     clearInterval(this.timer);
     this.timer = setInterval(() => this.medir(), 1000);
+  }
+
+  comDegrau() {
+    const d = DEGRAUS[this.nivel] || null;
+    const q = { ...this.base };
+    if (d) {
+      if (d.fps) q.fps = Math.min(q.fps, d.fps);
+      if (d.h && d.h < q.h) { q.w = Math.round(q.w * d.h / q.h); q.h = d.h; }
+      q.br = Math.min(q.br, d.h ? (d.h >= 720 ? 8e6 : 5e6) : 12e6);
+    }
+    return q;
+  }
+
+  async aplicarDegrau() {
+    this.q = this.comDegrau();
+    const v = this.refino ? this.refino.orig : (this.stream && this.stream.getVideoTracks()[0]);
+    if (v) { try { await v.applyConstraints({ width: { max: this.q.w }, height: { max: this.q.h }, frameRate: { max: this.q.fps } }); } catch { } }
+    if (this.pc) await this.ajustarEnvio();
+  }
+
+  descricaoAjuste() {
+    if (!this.nivel) return null;
+    return this.q.h + 'p ' + this.q.fps + ' fps';
+  }
+
+  // Ajuste automático: se a TV está recebendo menos quadros do que o PC manda, ou a fila dela
+  // está crescendo, desce um degrau. Se a fila passou de meio segundo, zera na hora.
+  adaptar(out, tv) {
+    const agora = performance.now();
+    const fila = tv.jb || 0;
+    const atras = out.fps >= 20 && tv.fps != null && tv.fps < out.fps * 0.78;
+    if (fila > 500 && agora - this.ultimaLimpeza > 6000) {
+      this.ultimaLimpeza = agora;
+      this.log('fila na TV com ' + Math.round(fila) + ' ms: limpando');
+      if (this.nivel < DEGRAUS.length - 1) this.nivel++;
+      this.q = this.comDegrau();
+      if (this.onFlushCb) this.onFlushCb();
+      return;
+    }
+    if (fila > 120 || atras) { this.ruim++; this.bom = 0; } else { this.ruim = 0; this.bom++; }
+    if (this.ruim >= 2 && agora - this.ultimoAjuste > 3000 && this.nivel < DEGRAUS.length - 1) {
+      this.nivel++; this.ruim = 0; this.ultimoAjuste = agora;
+      this.aplicarDegrau();
+      this.log('a TV não estava dando conta (recebe ' + Math.round(tv.fps || 0) + ' de ' + Math.round(out.fps) + ' quadros, fila ' + Math.round(fila) + ' ms): baixei pra ' + this.descricaoAjuste());
+    }
   }
 
   // Faixa de vídeo que vai pra TV: a captura passando pelo refino (uma vez por captura).
@@ -249,7 +321,9 @@ class Sender {
       // Estimativa da tela do PC até a tela da TV: captura + codificação + rede + espera + decodificação + exibição.
       const frame = 1000 / Math.max(15, out.fps || this.q.fps);
       out.latency = frame + (out.encMs || 8) + (out.rtt || 0) / 2 + (tv.jb || 0) + (tv.dec || 5) + 16;
+      this.adaptar(out, tv);
     }
+    out.ajuste = this.descricaoAjuste();
     this.onStats(out);
   }
 
