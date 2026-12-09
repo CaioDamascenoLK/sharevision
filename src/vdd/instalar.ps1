@@ -75,6 +75,19 @@ try {
     }
     & icacls $cfg /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
+    # Confia no fabricante que assinou o driver: sem isso o Windows abre a janela "Deseja instalar este
+    # software de dispositivo?" (e num instalador escondido ela pode nem aparecer na frente).
+    $cat = Get-ChildItem $tmp -Recurse -Filter '*.cat' | Select-Object -First 1
+    if ($cat) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName
+        L ('assinatura: ' + $sig.Status + ' / ' + $(if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { 'sem certificado' }))
+        if ($sig.SignerCertificate) {
+            $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine')
+            $st.Open('ReadWrite'); $st.Add($sig.SignerCertificate); $st.Close()
+            L 'fabricante do driver marcado como confiável'
+        }
+    }
+
     & pnputil /add-driver $inf.FullName /install | ForEach-Object { L ('pnputil: ' + $_) }
 
     Add-Type -TypeDefinition $cs

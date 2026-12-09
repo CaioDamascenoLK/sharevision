@@ -81,6 +81,7 @@ jobs:
           if (-not ($out -match 'vigem=True')) { ($out -join ' ') | ForEach-Object { Write-Host "::error::$_" }; throw 'o ajudante não compilou com o ViGEm' }
       - name: Testar o monitor virtual (instalar driver + ligar/desligar)
         continue-on-error: true
+        timeout-minutes: 6
         shell: powershell
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -90,6 +91,7 @@ jobs:
           node-version: 20
       - name: Testar o modo nativo (baixar FFmpeg + capturar a tela)
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         run: node scripts/teste-nativo.js
       - uses: actions/upload-artifact@v4
