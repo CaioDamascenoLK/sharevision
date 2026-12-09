@@ -192,6 +192,7 @@ class NativeStream extends EventEmitter {
 
   async start(opts) {
     this.stop();
+    this.gen = (this.gen || 0) + 1;
     this.active = true;
     this.opts = opts;
     this.br = opts.q.br;
@@ -223,12 +224,16 @@ class NativeStream extends EventEmitter {
       if (this.sock !== s) return;
       this.sock = null;
       this.killFf();
-      if (this.active) { this.emit('state', { s: 'reconectando' }); setTimeout(() => { if (this.active && !this.sock) this.connect(); }, 1500); }
+      const g = this.gen;
+      if (this.active) { this.emit('state', { s: 'reconectando' }); setTimeout(() => { if (this.gen === g && this.active && !this.sock) this.connect(); }, 1500); }
     });
   }
 
   async runFfmpeg(lista) {
     if (!this.active || !this.sock) return;
+    // Nunca dois FFmpeg ao mesmo tempo: os quadros dos dois se misturariam no mesmo cano.
+    this.killFf();
+    const g = this.gen;
     const q = { ...this.opts.q, br: this.br };
     const todos = encoders(q).filter(e => !this.opts.only || this.opts.only.includes(e.id));
     if (!lista) this.erros = [];
@@ -262,13 +267,17 @@ class NativeStream extends EventEmitter {
       this.ff = null;
       if (!this.active || !this.sock) return;
       const msg = errText.trim().split('\n').slice(-2).join(' | ');
-      if (!gotFrame && Date.now() - t0 < 8000) {
+      if (this.gen !== g) return;
+      // 887a0026 = DXGI_ERROR_ACCESS_LOST: o Windows mudou as telas (monitor ligou/desligou, janela de
+      // administrador, jogo em tela cheia). Normal: é só recomeçar a captura na hora.
+      const mudouTela = /887a0026/i.test(msg);
+      if (!gotFrame && !mudouTela && Date.now() - t0 < 8000) {
         // Esse encoder não existe nesta máquina: tenta o próximo.
         this.emit('log', 'vídeo nativo: ' + enc.nome + ' não funcionou (' + (msg || 'código ' + code) + ')');
         this.runFfmpeg(lista.slice(1));
       } else {
-        this.emit('log', 'vídeo nativo: FFmpeg parou (' + (msg || 'código ' + code) + '), reiniciando');
-        setTimeout(() => this.runFfmpeg(), 800);
+        this.emit('log', mudouTela ? 'vídeo nativo: o Windows mudou as telas, recomeçando a captura' : 'vídeo nativo: FFmpeg parou (' + (msg || 'código ' + code) + '), reiniciando');
+        setTimeout(() => { if (this.gen === g) this.runFfmpeg(gotFrame ? undefined : lista); }, mudouTela ? 300 : 800);
       }
     });
   }
@@ -284,7 +293,8 @@ class NativeStream extends EventEmitter {
     s.on('close', () => {
       if (this.asock !== s) return;
       this.asock = null;
-      if (this.active) setTimeout(() => this.connectAudio(), 2000);
+      const g = this.gen;
+      if (this.active) setTimeout(() => { if (this.gen === g) this.connectAudio(); }, 2000);
     });
   }
 
@@ -365,6 +375,7 @@ class NativeStream extends EventEmitter {
   stop() {
     const was = this.active;
     this.active = false;
+    this.gen = (this.gen || 0) + 1;
     this.killFf();
     if (this.sock) { const s = this.sock; this.sock = null; try { s.destroy(); } catch { } }
     if (this.asock) { const s = this.asock; this.asock = null; try { s.destroy(); } catch { } }
