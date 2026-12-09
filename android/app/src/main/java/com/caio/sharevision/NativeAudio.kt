@@ -111,6 +111,9 @@ class NativeAudio(private val act: MainActivity) {
             var reservas = 0
             var faltas = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
             var faltasAviso = faltas
+            var ultimaFalta = System.currentTimeMillis()
+            var enxugando = false // descartando um pouquinho pra voltar a ter pouco atraso
+            var enxugos = 0
             var ultimoAviso = System.currentTimeMillis()
             act.toJs("SV.log(" + JSONObject.quote("som nativo: conectado (buffer da TV ${bufFrames * 1000 / RATE} ms + reserva $COLCHAO_MS ms)") + ")")
             while (running && conn === s) {
@@ -120,6 +123,10 @@ class NativeAudio(private val act: MainActivity) {
                 val data = ByteArray(len)
                 inp.readFully(data)
                 val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
+                if (tocando && enxugando) {
+                    if (naFila > colchao + RATE * 15 / 1000) continue
+                    enxugando = false; enxugos++
+                }
                 if (tocando) {
                     if (naFila > maxFrames) pulando = true
                     if (pulando) {
@@ -136,7 +143,13 @@ class NativeAudio(private val act: MainActivity) {
                 if (tocando && Build.VERSION.SDK_INT >= 24) {
                     val f = t.underrunCount
                     // Faltou: a reserva era pouca pra esse Wi-Fi. Cresce 20 ms (até 240) e junta de novo.
-                    if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++; colchao = minOf(colchaoMax, colchao + RATE * 20 / 1000) }
+                    if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++; colchao = minOf(colchaoMax, colchao + RATE * 20 / 1000); ultimaFalta = System.currentTimeMillis() }
+                }
+                // Ficou 15 s sem faltar som: a reserva grande não é mais necessária (ex.: o PC saiu do modo
+                // econômico). Diminui 20 ms e joga fora o excesso, pra o som não ficar atrasado pra sempre.
+                if (tocando && colchao > RATE * COLCHAO_MS / 1000 && System.currentTimeMillis() - ultimaFalta > 15000) {
+                    colchao = maxOf(RATE * COLCHAO_MS / 1000, colchao - RATE * 20 / 1000)
+                    ultimaFalta = System.currentTimeMillis(); enxugando = true
                 }
                 val agora = System.currentTimeMillis()
                 if (agora - ultimoAviso > 5000) {
@@ -144,8 +157,10 @@ class NativeAudio(private val act: MainActivity) {
                     val f = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
                     if (f > faltasAviso || pulos > 0 || reservas > 0) {
                         act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltasAviso}x, refez a reserva ${reservas}x (agora ${colchao * 1000 / RATE} ms), pulou ${pulos}x (últimos 5 s)").toString())
+                    } else if (enxugos > 0) {
+                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: estável, reserva diminuiu pra ${colchao * 1000 / RATE} ms (menos atraso)").toString())
                     }
-                    faltasAviso = f; pulos = 0; reservas = 0
+                    faltasAviso = f; pulos = 0; reservas = 0; enxugos = 0
                 }
             }
         } catch (e: Exception) {
