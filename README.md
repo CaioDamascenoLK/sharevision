@@ -10,6 +10,8 @@
 
 - **Native Game mode** (Windows): the screen is captured straight from the GPU and encoded to H.264 by its hardware encoder (NVENC, AMF or Quick Sync); the TV decodes it on its video chip in low-latency mode and draws it directly, no browser in between. FFmpeg is downloaded automatically the first time (~100 MB). Sound goes the same way: raw PCM over its own connection, played by the TV in low-latency mode.
 
+- **Second monitor**: the TV becomes an extra Windows screen (extend, not mirror), to the right of your monitor. Uses the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (open source, signed), installed by the app in one click. When you stop, the extra screen goes away and windows come back.
+- **`sharevision://` links**: `sharevision://toggle`-style control with `alternar`, `transmitir`, `parar` (optional `?tv=TV name`). [DeckFriend](https://github.com/CaioDamascenoLK/deckfriend) has a ready-made button for it.
 - **Finds TVs on its own**: open ShareVision on the TV and it shows up on the PC
 - **PC sound on the TV**, optionally muting the PC
 - **Quality presets**: Game (1080p60, 20 Mbps), Smooth, Sharp (up to 1440p for text), Light (720p), Max (up to 4K60)
@@ -56,7 +58,7 @@ The `.jks` signing key is committed on purpose so CI can sign every version with
 
 ## Roadmap
 
-- **v0.3**: TV as a second monitor (extend, not mirror), plus a DeckFriend button
+- Open to ideas!
 
 ---
 

@@ -10,6 +10,8 @@
 
 - **Modo Jogo nativo** (Windows): a tela é capturada direto da placa de vídeo e codificada em H.264 pelo encoder dela (NVENC, AMF ou Quick Sync), e a TV decodifica no chip de vídeo em modo baixa latência, desenhando direto na tela, sem navegador no meio. O FFmpeg é baixado sozinho na primeira vez (~100 MB). O som vai do mesmo jeito: PCM cru numa conexão própria, tocado pela TV em modo de baixa latência.
 
+- **Segundo monitor**: a TV vira uma tela a mais do Windows (estender, não espelhar), à direita do seu monitor. Usa o [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (open source, assinado), que o app instala com um clique. Quando para de transmitir, a tela extra some e as janelas voltam.
+- **Links `sharevision://`**: `sharevision://alternar`, `sharevision://transmitir`, `sharevision://parar` (com `?tv=Nome da TV` opcional). O [DeckFriend](https://github.com/CaioDamascenoLK/deckfriend) tem um botão pronto pra isso.
 - **Acha as TVs sozinho**: abra o ShareVision na TV e ela aparece no PC
 - **Som do PC na TV**, com opção de deixar o PC mudo
 - **Qualidades**: Jogo (1080p60, 20 Mbps), Fluido, Nítido (até 1440p pra texto), Leve (720p), Máximo (até 4K60)
@@ -56,4 +58,4 @@ A chave de assinatura `.jks` está no repo de propósito, pro GitHub Actions ass
 
 ## Próximos passos
 
-- **v0.3**: TV como segundo monitor (estender, não espelhar) e botão no DeckFriend
+- Fila de ideias aberta: sugestões são bem-vindas!

@@ -181,7 +181,7 @@ class NativeStream extends EventEmitter {
     super();
     this.userData = userData;
     this.on('error', () => { });
-    this.encoderOk = null; // encoder que funcionou nesta máquina
+    this.encoderOk = {}; // encoder que funcionou, por placa de vídeo (o monitor virtual pode estar noutra)
     this.reset();
   }
   reset() {
@@ -232,7 +232,13 @@ class NativeStream extends EventEmitter {
     const q = { ...this.opts.q, br: this.br };
     const todos = encoders(q).filter(e => !this.opts.only || this.opts.only.includes(e.id));
     if (!lista) this.erros = [];
-    lista = lista || (this.encoderOk ? [todos.find(e => e.id === this.encoderOk), ...todos.filter(e => e.id !== this.encoderOk)] : todos);
+    const okAqui = this.encoderOk[this.opts.adapter || 0];
+    if (!lista && !okAqui && this.opts.adapter > 0) {
+      // Tela noutra placa (ex.: monitor virtual): o quadro precisa passar pela memória pro NVENC.
+      const mem = todos.find(e => e.id === 'nvenc-mem');
+      lista = mem ? [mem, ...todos.filter(e => e !== mem)] : todos;
+    }
+    lista = lista || (okAqui ? [todos.find(e => e.id === okAqui), ...todos.filter(e => e.id !== okAqui)].filter(Boolean) : todos);
     const enc = lista[0];
     if (!enc) { this.emit('state', { s: 'erro', m: 'nenhum jeito de capturar funcionou (veja o Registro)' }); return; }
     const args = ffmpegArgs(enc, { idx: this.opts.idx, adapter: this.opts.adapter || 0, q, screenH: this.opts.screenH, input: this.opts.input });
@@ -246,7 +252,7 @@ class NativeStream extends EventEmitter {
     const flv = new FlvFrames(
       cfg => { this.config = cfg; this.send(0, cfg); },
       (frame, key) => {
-        if (!gotFrame) { gotFrame = true; this.encoderOk = enc.id; this.emit('state', { s: 'ao-vivo', enc: enc.nome }); }
+        if (!gotFrame) { gotFrame = true; this.encoderOk[this.opts.adapter || 0] = enc.id; this.emit('state', { s: 'ao-vivo', enc: enc.nome }); }
         this.send(key ? 2 : 1, frame);
       });
     ff.stdout.on('data', d => { try { flv.push(d); } catch (e) { this.emit('log', 'vídeo nativo: ' + e.message); ff.kill(); } });
