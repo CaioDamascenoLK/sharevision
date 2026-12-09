@@ -28,6 +28,7 @@ class NativeAudio(private val act: MainActivity) {
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
         const val MAX_ATRASO_MS = 150 // além do buffer da TV: passou disso, dá UM pulo pra alcançar
         const val ALVO_MS = 40 // depois do pulo, fica com essa folga
+        const val COLCHAO_MS = 60 // reserva que junta antes de tocar (e de novo se faltar som)
     }
 
     @Volatile private var running = false
@@ -93,19 +94,23 @@ class NativeAudio(private val act: MainActivity) {
             s.tcpNoDelay = true
             val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
             t = track()
-            t.play()
-            act.toJs("SV.log(" + JSONObject.quote("som nativo: tocando (buffer ${t.bufferSizeInFrames * 1000 / RATE} ms)") + ")")
             var written = 0L // quadros de som escritos no AudioTrack
             // O buffer do próprio AudioTrack é o mínimo que a TV aceita (nessa TV, 144 ms): ele não conta
-            // como atraso. Se o que está esperando passar dele + 150 ms, dá UM pulo de volta pra +40 ms
-            // (um estalo só, em vez de vários pulinhos seguidos).
+            // como atraso. Se o que está esperando passar dele + 150 ms, dá UM pulo de volta pra +40 ms.
             val bufFrames = t.bufferSizeInFrames
             val maxFrames = bufFrames + RATE * MAX_ATRASO_MS / 1000
             val alvoFrames = bufFrames + RATE * ALVO_MS / 1000
+            // Colchão: só toca com uma reserva de 60 ms. Sem isso, cada variaçãozinha do Wi-Fi vira um
+            // buraco no som (a TV tocava cada pedaço no instante em que chegava).
+            val colchao = RATE * COLCHAO_MS / 1000
+            var tocando = false
             var pulando = false
             var pulos = 0
+            var reservas = 0
             var faltas = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
+            var faltasAviso = faltas
             var ultimoAviso = System.currentTimeMillis()
+            act.toJs("SV.log(" + JSONObject.quote("som nativo: conectado (buffer da TV ${bufFrames * 1000 / RATE} ms + reserva $COLCHAO_MS ms)") + ")")
             while (running && conn === s) {
                 val len = inp.readInt()
                 inp.readUnsignedByte()
@@ -113,23 +118,31 @@ class NativeAudio(private val act: MainActivity) {
                 val data = ByteArray(len)
                 inp.readFully(data)
                 val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
-                if (naFila > maxFrames) pulando = true
-                if (pulando) {
-                    if (naFila > alvoFrames) continue // descarta até chegar na folga certa
-                    pulando = false
-                    pulos++
+                if (tocando) {
+                    if (naFila > maxFrames) pulando = true
+                    if (pulando) {
+                        if (naFila > alvoFrames) continue // descarta até chegar na folga certa
+                        pulando = false
+                        pulos++
+                    }
                 }
                 t.write(data, 0, len)
                 written += len / BYTES_PER_FRAME
-                // A cada 5 s, conta pro PC se faltou som ou se precisou pular.
+                val fila = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
+                if (!tocando && fila >= colchao) { t.play(); tocando = true }
+                // Faltou som: pausa, junta a reserva de novo e volta (um respiro em vez de picotar sem parar).
+                if (tocando && Build.VERSION.SDK_INT >= 24) {
+                    val f = t.underrunCount
+                    if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++ }
+                }
                 val agora = System.currentTimeMillis()
                 if (agora - ultimoAviso > 5000) {
                     ultimoAviso = agora
                     val f = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
-                    if (f > faltas || pulos > 0) {
-                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltas}x, pulou ${pulos}x (últimos 5 s)").toString())
+                    if (f > faltasAviso || pulos > 0 || reservas > 0) {
+                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltasAviso}x, refez a reserva ${reservas}x, pulou ${pulos}x (últimos 5 s)").toString())
                     }
-                    faltas = f; pulos = 0
+                    faltasAviso = f; pulos = 0; reservas = 0
                 }
             }
         } catch (e: Exception) {
