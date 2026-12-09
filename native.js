@@ -131,7 +131,10 @@ async function ensureFfmpeg(userData, onProgress) {
   onProgress({ s: 'extraindo' });
   // O tar do Windows 10+ abre zip: tira só o ffmpeg.exe.
   const pasta = a.name.replace(/\.zip$/, '');
-  await new Promise((r, j) => execFile('tar', ['-xf', zip, '-C', dir, '--strip-components', '2', `${pasta}/bin/ffmpeg.exe`], { windowsHide: true },
+  // Usa o tar do próprio Windows (System32): o do Git, se estiver no PATH, entende "C:" como servidor.
+  const sysTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  const tar = fs.existsSync(sysTar) ? sysTar : 'tar';
+  await new Promise((r, j) => execFile(tar, ['-xf', zip, '-C', dir, '--strip-components', '2', `${pasta}/bin/ffmpeg.exe`], { windowsHide: true },
     e => e ? j(new Error('não consegui extrair o FFmpeg: ' + e.message)) : r()));
   try { fs.unlinkSync(zip); } catch { }
   if (!fs.existsSync(exe)) throw new Error('o FFmpeg não apareceu depois de extrair');
