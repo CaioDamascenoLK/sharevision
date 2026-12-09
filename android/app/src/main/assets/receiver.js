@@ -260,6 +260,7 @@ const SV = (() => {
       case 'hello':
         pcName = m.pc || 'PC';
         refreshInfo();
+        if (!info.ip && m.tvIp) info.ip = m.tvIp;
         codecsP.then(codecs => send({ t: 'hi', name: info.name, ver: info.ver, w: info.w, h: info.h, codecs }));
         if (!playing) setReady('Conectando com ' + pcName + '…', true);
         break;

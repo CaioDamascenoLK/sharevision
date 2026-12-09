@@ -95,7 +95,7 @@ function connectTv(id) {
     s.on('connect', () => {
       ok = true; clearTimeout(t); sock = s; sockTv = id;
       cfg.lastTv = id; saveCfg();
-      s.write(JSON.stringify({ t: 'hello', pc: os.hostname(), ver: app.getVersion() }) + '\n');
+      s.write(JSON.stringify({ t: 'hello', pc: os.hostname(), ver: app.getVersion(), tvIp: tv.ip }) + '\n');
       resolve({ name: tv.name, ip: tv.ip });
     });
     s.on('data', d => {

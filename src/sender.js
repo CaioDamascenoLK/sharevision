@@ -40,7 +40,8 @@ function escolherCodec(caps) {
 }
 
 // Degraus do ajuste automático quando a TV não dá conta.
-const DEGRAUS = [null, { fps: 30 }, { fps: 30, h: 720 }, { fps: 30, h: 540 }, { fps: 24, h: 480 }];
+// (Não desce de 720p: abaixo disso a imagem fica ruim demais. Pra menos atraso, o caminho é o modo nativo.)
+const DEGRAUS = [null, { fps: 30 }, { fps: 30, h: 720 }];
 
 function preferirCodec(tr, codec) {
   if (!tr.setCodecPreferences || !window.RTCRtpSender || !RTCRtpSender.getCapabilities) return;
@@ -210,14 +211,6 @@ class Sender {
     const agora = performance.now();
     const fila = tv.jb || 0;
     const atras = out.fps >= 20 && tv.fps != null && tv.fps < out.fps * 0.78;
-    if (fila > 500 && agora - this.ultimaLimpeza > 6000) {
-      this.ultimaLimpeza = agora;
-      this.log('fila na TV com ' + Math.round(fila) + ' ms: limpando');
-      if (this.nivel < DEGRAUS.length - 1) this.nivel++;
-      this.q = this.comDegrau();
-      if (this.onFlushCb) this.onFlushCb();
-      return;
-    }
     if (fila > 120 || atras) { this.ruim++; this.bom = 0; } else { this.ruim = 0; this.bom++; }
     if (this.ruim >= 2 && agora - this.ultimoAjuste > 3000 && this.nivel < DEGRAUS.length - 1) {
       this.nivel++; this.ruim = 0; this.ultimoAjuste = agora;

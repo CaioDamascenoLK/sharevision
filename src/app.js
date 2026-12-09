@@ -55,6 +55,10 @@ function renderTvs() {
     const d = el('div', 'tv' + (on ? ' on' : ''));
     const sub = [tv.ip, tv.w && tv.h ? Math.max(tv.w, tv.h) + '×' + Math.min(tv.w, tv.h) : null, 'app ' + tv.ver].filter(Boolean).join(' · ');
     d.innerHTML = `<div class="ic"></div><div class="info"><div class="name">${esc(tv.name)}</div><div class="sub">${esc(sub)}${tv.busy && !on ? ' · ocupada' : ''}</div></div>`;
+    // Modo nativo escolhido mas a TV ainda não tem: avisa no card.
+    if (platform === 'win32' && (cfg.engine || 'native') === 'native' && maisNova('0.3.0', tv.ver)) {
+      d.querySelector('.info').appendChild(el('div', 'upd-line bad', 'Pro modo nativo, atualize o app desta TV (precisa da 0.3.0). Até lá, vai no motor compatível.'));
+    }
     // App da TV mais velho que o do PC: oferece atualizar dali mesmo.
     const u = tvUpd[tv.id];
     if (u || (maisNova(appVersion, tv.ver) && !on)) {

@@ -229,7 +229,19 @@ class MainActivity : Activity() {
         return if (n.isNullOrBlank()) "${Build.MANUFACTURER} ${Build.MODEL}".trim() else n
     }
 
+    @Volatile var ipFromPc: String? = null
+
     private fun localIp(): String? {
+        // 1) o jeito oficial do Android: endereços da rede ativa
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val lp = cm.getLinkProperties(cm.activeNetwork)
+            val ip = lp?.linkAddresses?.map { it.address }?.filterIsInstance<Inet4Address>()?.firstOrNull { !it.isLoopbackAddress }
+            if (ip != null) return ip.hostAddress
+        } catch (_: Exception) { }
+        // 2) o IP que o PC viu (vem no "olá" dele)
+        ipFromPc?.let { return it }
+        // 3) olhando as interfaces de rede uma por uma
         try {
             val all = NetworkInterface.getNetworkInterfaces()?.toList() ?: return null
             // Prefere cabo/Wi-Fi; ignora VPN e interfaces internas.
@@ -343,6 +355,9 @@ class MainActivity : Activity() {
                 if (line.isBlank()) continue
                 // Algumas mensagens são resolvidas aqui mesmo, sem passar pela página (mais rápido).
                 if (line.startsWith("{\"t\":\"ping\"")) { sendCtl(line.replace("\"ping\"", "\"pong\"")); continue }
+                if (line.startsWith("{\"t\":\"hello\"")) {
+                    try { JSONObject(line).optString("tvIp").takeIf { it.isNotBlank() }?.let { ipFromPc = it } } catch (_: Exception) { }
+                }
                 if (line.startsWith("{\"t\":\"rumble\"")) {
                     try {
                         val j = JSONObject(line)
@@ -434,8 +449,17 @@ class MainActivity : Activity() {
     private fun hasJoystick(dev: InputDevice) =
         (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
-    private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
+    // Controle de PlayStation aparece pro Android como 3 aparelhos: o controle, o touchpad e os
+    // sensores de movimento. Só o primeiro é o controle de verdade.
+    private fun isRealPad(dev: InputDevice): Boolean {
         if (dev.isVirtual) return false
+        val n = (dev.name ?: "").lowercase()
+        if ("touchpad" in n || "motion" in n || "sensor" in n || "mouse" in n || "keyboard" in n) return false
+        return (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || hasJoystick(dev)
+    }
+
+    private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
+        if (!isRealPad(dev)) return false
         if (KeyEvent.isGamepadButton(e.keyCode)) return true
         // Setinhas e "voltar" só contam como controle se vierem de algo com analógico (não do controle remoto).
         if (!hasJoystick(dev)) return false
@@ -503,7 +527,7 @@ class MainActivity : Activity() {
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         val dev = e.device
-        if (streaming && dev != null && !dev.isVirtual && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
+        if (streaming && dev != null && isRealPad(dev) && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
             && e.action == MotionEvent.ACTION_MOVE) {
             val s = slotFor(dev)
             if (s >= 0) {
