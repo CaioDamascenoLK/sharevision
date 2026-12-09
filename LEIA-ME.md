@@ -14,6 +14,8 @@
 - **Atraso baixo**: WebRTC com H.264 codificado pela placa de vídeo e decodificado pelo chip da TV. O app do PC mostra o atraso estimado ao vivo.
 - **Modo Jogo**: 1080p60 ajustado pro menor atraso. A TV entra no modo jogo dela (ALLM), o Wi-Fi da TV sai da economia de energia e a imagem nunca espera o som pra sincronizar.
 - **Qualidades**: Fluido (1080p60), Nítido (até 1440p pra texto), Leve (720p pra Wi-Fi fraco), Máximo (até 4K60)
+- **Controles pareados na TV viram controle de Xbox no PC** (até 4, com vibração), então funciona em qualquer jogo. Precisa do driver ViGEmBus uma vez só; o app oferece a instalação.
+- **Controle remoto da TV vira mouse**: setinhas mexem (acelerando), OK clica, segurar OK é o botão direito, play/pause controla a música
 - **Reconecta sozinho** se a TV cair
 - **Os dois apps se atualizam sozinhos** pelo GitHub Releases
 
@@ -33,11 +35,14 @@ Depois disso o app da TV avisa quando tiver versão nova: é só apertar OK.
 
 Pra ficar liso: PC no cabo ou no Wi-Fi 5 GHz, TV no 5 GHz.
 
-**Pra jogar:** use a qualidade **Jogo**, deixe o jogo em **tela cheia sem bordas** (borderless; tela cheia exclusiva às vezes aparece preta na captura) e ligue o controle no PC.
+**Pra jogar:** use a qualidade **Jogo**, deixe o jogo em **tela cheia sem bordas** (borderless; tela cheia exclusiva às vezes aparece preta na captura) e pareie o controle na TV (ou ligue no PC, tanto faz).
 
 ## No controle da TV
 
-- **OK**: mostra/esconde o painel de latência
+- **Setinhas / OK**: mouse e clique (segurar OK = botão direito)
+- **Play/pause, próxima, anterior**: teclas de mídia no PC
+- **Canal + / -**: rodinha do mouse
+- **Menu ou Info**: painel de latência
 - **Voltar duas vezes**: para a transmissão
 
 ## Como funciona
@@ -50,5 +55,4 @@ A chave de assinatura `.jks` está no repo de propósito, pro GitHub Actions ass
 
 ## Próximos passos
 
-- **v0.2**: controle remoto da TV como mouse do PC
 - **v0.3**: TV como segundo monitor (estender, não espelhar) e botão no DeckFriend

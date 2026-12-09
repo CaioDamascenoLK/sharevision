@@ -14,6 +14,8 @@
 - **Low latency**: WebRTC with H.264 encoded by your GPU and decoded by the TV's video chip. The PC app shows the estimated screen-to-screen delay live.
 - **Game mode**: 1080p60 tuned for the lowest delay. The TV switches to its own game mode (ALLM), Wi-Fi power saving is turned off on the TV, and video never waits for audio sync.
 - **Quality presets**: Smooth (1080p60), Sharp (up to 1440p for text), Light (720p for weak Wi-Fi), Max (up to 4K60)
+- **Controllers paired to the TV become an Xbox controller on the PC** (up to 4, with rumble), so any game works. Needs the ViGEmBus driver once; the app offers to install it.
+- **TV remote as a PC mouse**: arrows move (accelerating), OK clicks, hold OK for right click, play/pause controls music
 - **Reconnects by itself** if the TV drops
 - **Both apps update themselves** from GitHub Releases
 
@@ -33,11 +35,14 @@ After that, the TV app warns you when there's a new version: press OK to update.
 
 For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
 
-**For gaming:** pick the **Game** preset, run the game in **borderless fullscreen** (exclusive fullscreen sometimes captures as black) and plug the controller into the PC.
+**For gaming:** pick the **Game** preset, run the game in **borderless fullscreen** (exclusive fullscreen sometimes captures as black) and pair the controller to the TV (or plug it into the PC, either works).
 
 ## On the TV remote
 
-- **OK**: shows/hides the latency panel
+- **Arrows / OK**: mouse and click (hold OK = right click)
+- **Play/pause, next, previous**: media keys on the PC
+- **Channel up/down**: scroll
+- **Menu or Info**: latency panel
 - **Back twice**: stops the stream
 
 ## How it works
@@ -50,7 +55,6 @@ The `.jks` signing key is committed on purpose so CI can sign every version with
 
 ## Roadmap
 
-- **v0.2**: TV remote as a PC mouse
 - **v0.3**: TV as a second monitor (extend, not mirror), plus a DeckFriend button
 
 ---

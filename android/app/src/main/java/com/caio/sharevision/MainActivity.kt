@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import android.hardware.input.InputManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -11,7 +12,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -64,6 +69,16 @@ class MainActivity : Activity() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var pageReady = false
 
+    // ---- controles (gamepads) pareados na TV ----
+    @Volatile private var streaming = false
+    private val slots = HashMap<Int, Int>() // id do aparelho -> controle 0..3 (só na thread principal)
+    private class Pad {
+        var btn = 0; var hat = 0; var lx = 0; var ly = 0; var rx = 0; var ry = 0
+        var lt = 0; var rt = 0; var ltDig = false; var rtDig = false; var dirty = false
+    }
+    private val pads = Array(4) { Pad() }
+    private var flushPosted = false
+
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -115,6 +130,7 @@ class MainActivity : Activity() {
         web.requestFocus()
 
         startNetwork()
+        watchPads()
         main.postDelayed({ Updater.check(this) }, 4000)
     }
 
@@ -158,6 +174,16 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun log(m: String) {
             Log.d(TAG, "js: $m")
+        }
+
+        @JavascriptInterface
+        fun setStreaming(on: Boolean) {
+            streaming = on
+        }
+
+        @JavascriptInterface
+        fun rumble(i: Int, large: Int, small: Int) {
+            main.post { vibrate(i, large, small) }
         }
 
         @JavascriptInterface
@@ -319,6 +345,35 @@ class MainActivity : Activity() {
     // ---------- controle remoto ----------
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val dev = event.device
+        // Controle de videogame: vira controle de Xbox no PC.
+        if (streaming && dev != null && isPadKey(event, dev)) {
+            padKey(event, dev)
+            return true
+        }
+        // Controle remoto da TV durante a transmissão: mouse do PC.
+        if (streaming) {
+            val down = event.action == KeyEvent.ACTION_DOWN
+            val name = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> "up"
+                KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+                KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "ok"
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> "play"
+                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "next"
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> "prev"
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> "wheelup"
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> "wheeldown"
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_GUIDE,
+                KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_CAPTIONS -> "panel"
+                else -> null
+            }
+            if (name != null) {
+                if (event.repeatCount == 0) web.evaluateJavascript("SV.rk('$name',$down)", null)
+                return true
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP) {
                 web.evaluateJavascript("SV.back()") { used ->
@@ -328,6 +383,153 @@ class MainActivity : Activity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // ---------- controles ----------
+
+    private fun watchPads() {
+        val im = getSystemService(Context.INPUT_SERVICE) as InputManager
+        im.registerInputDeviceListener(object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(id: Int) {}
+            override fun onInputDeviceChanged(id: Int) {}
+            override fun onInputDeviceRemoved(id: Int) {
+                val slot = slots.remove(id) ?: return
+                web.evaluateJavascript("SV.padOff($slot)", null)
+            }
+        }, main)
+    }
+
+    private fun hasJoystick(dev: InputDevice) =
+        (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+
+    private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
+        if (dev.isVirtual) return false
+        if (KeyEvent.isGamepadButton(e.keyCode)) return true
+        // Setinhas e "voltar" só contam como controle se vierem de algo com analógico (não do controle remoto).
+        if (!hasJoystick(dev)) return false
+        return when (e.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BACK -> true
+            else -> false
+        }
+    }
+
+    private fun slotFor(dev: InputDevice): Int {
+        slots[dev.id]?.let { return it }
+        val used = slots.values.toSet()
+        val free = (0..3).firstOrNull { it !in used } ?: return -1
+        slots[dev.id] = free
+        pads[free] = Pad()
+        web.evaluateJavascript("SV.padConnected($free," + JSONObject.quote(dev.name ?: "Controle") + ")", null)
+        return free
+    }
+
+    // Botões no formato do controle de Xbox (XInput).
+    private fun mask(code: Int): Int = when (code) {
+        KeyEvent.KEYCODE_DPAD_UP -> 0x0001
+        KeyEvent.KEYCODE_DPAD_DOWN -> 0x0002
+        KeyEvent.KEYCODE_DPAD_LEFT -> 0x0004
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 0x0008
+        KeyEvent.KEYCODE_BUTTON_START -> 0x0010
+        KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BACK -> 0x0020
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 0x0040
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 0x0080
+        KeyEvent.KEYCODE_BUTTON_L1 -> 0x0100
+        KeyEvent.KEYCODE_BUTTON_R1 -> 0x0200
+        KeyEvent.KEYCODE_BUTTON_MODE -> 0x0400
+        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> 0x1000
+        KeyEvent.KEYCODE_BUTTON_B -> 0x2000
+        KeyEvent.KEYCODE_BUTTON_X -> 0x4000
+        KeyEvent.KEYCODE_BUTTON_Y -> 0x8000
+        else -> 0
+    }
+
+    private fun padKey(e: KeyEvent, dev: InputDevice) {
+        if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) return
+        val s = slotFor(dev)
+        if (s < 0) return
+        val p = pads[s]
+        val down = e.action == KeyEvent.ACTION_DOWN
+        when (e.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L2 -> p.ltDig = down
+            KeyEvent.KEYCODE_BUTTON_R2 -> p.rtDig = down
+            else -> {
+                val m = mask(e.keyCode)
+                p.btn = if (down) p.btn or m else p.btn and m.inv()
+            }
+        }
+        queueFlush(s)
+    }
+
+    private fun axis(e: MotionEvent, dev: InputDevice, a: Int): Float? =
+        if (dev.getMotionRange(a, e.source) != null) e.getAxisValue(a) else null
+
+    private fun s16(v: Float) = (v.coerceIn(-1f, 1f) * 32767f).toInt()
+    private fun u8(v: Float) = (v.coerceIn(0f, 1f) * 255f).toInt()
+
+    override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        val dev = e.device
+        if (streaming && dev != null && !dev.isVirtual && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
+            && e.action == MotionEvent.ACTION_MOVE) {
+            val s = slotFor(dev)
+            if (s >= 0) {
+                val p = pads[s]
+                p.lx = s16(axis(e, dev, MotionEvent.AXIS_X) ?: 0f)
+                p.ly = s16(-(axis(e, dev, MotionEvent.AXIS_Y) ?: 0f))
+                val z = axis(e, dev, MotionEvent.AXIS_Z)
+                val rz = axis(e, dev, MotionEvent.AXIS_RZ)
+                val rxA = axis(e, dev, MotionEvent.AXIS_RX)
+                val ryA = axis(e, dev, MotionEvent.AXIS_RY)
+                val rightOnZ = z != null && rz != null
+                p.rx = s16(if (rightOnZ) z!! else rxA ?: 0f)
+                p.ry = s16(-(if (rightOnZ) rz!! else ryA ?: 0f))
+                // Gatilhos: o nome do eixo muda de controle pra controle.
+                var lt = axis(e, dev, MotionEvent.AXIS_LTRIGGER) ?: axis(e, dev, MotionEvent.AXIS_BRAKE)
+                var rt = axis(e, dev, MotionEvent.AXIS_RTRIGGER) ?: axis(e, dev, MotionEvent.AXIS_GAS)
+                if (lt == null && rightOnZ && rxA != null) lt = (rxA + 1f) / 2f
+                if (rt == null && rightOnZ && ryA != null) rt = (ryA + 1f) / 2f
+                p.lt = u8(lt ?: 0f)
+                p.rt = u8(rt ?: 0f)
+                val hx = axis(e, dev, MotionEvent.AXIS_HAT_X) ?: 0f
+                val hy = axis(e, dev, MotionEvent.AXIS_HAT_Y) ?: 0f
+                p.hat = (if (hy < -0.5f) 1 else 0) or (if (hy > 0.5f) 2 else 0) or
+                        (if (hx < -0.5f) 4 else 0) or (if (hx > 0.5f) 8 else 0)
+                queueFlush(s)
+            }
+            return true
+        }
+        return super.dispatchGenericMotionEvent(e)
+    }
+
+    // Junta vários eventos que chegam no mesmo instante num envio só.
+    private fun queueFlush(s: Int) {
+        pads[s].dirty = true
+        if (flushPosted) return
+        flushPosted = true
+        main.post {
+            flushPosted = false
+            for (i in 0..3) {
+                val p = pads[i]
+                if (!p.dirty) continue
+                p.dirty = false
+                val lt = if (p.ltDig) 255 else p.lt
+                val rt = if (p.rtDig) 255 else p.rt
+                web.evaluateJavascript("SV.pad($i,${p.btn or p.hat},${p.lx},${p.ly},${p.rx},${p.ry},$lt,$rt)", null)
+            }
+        }
+    }
+
+    // Vibração pedida pelo jogo.
+    @Suppress("DEPRECATION")
+    private fun vibrate(slot: Int, large: Int, small: Int) {
+        val id = slots.entries.firstOrNull { it.value == slot }?.key ?: return
+        val dev = InputDevice.getDevice(id) ?: return
+        val vib: Vibrator = if (Build.VERSION.SDK_INT >= 31) dev.vibratorManager.defaultVibrator else dev.vibrator
+        if (!vib.hasVibrator()) return
+        val amp = maxOf(large, small).coerceIn(0, 255)
+        if (amp == 0) { vib.cancel(); return }
+        if (Build.VERSION.SDK_INT >= 26) vib.vibrate(VibrationEffect.createOneShot(1500, amp.coerceAtLeast(1)))
+        else vib.vibrate(1500)
     }
 
     override fun onStop() {

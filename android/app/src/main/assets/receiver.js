@@ -19,6 +19,9 @@ const SV = (() => {
 
   let info = {};
   let audioEl = null;
+  // Dois canais de dados com o PC: "sv" (rápido, sem reenvio: controle e mouse) e "svr" (confiável: cliques, nomes).
+  let dcFast = null, dcRel = null;
+  const padNames = {}, padState = {};
   let pc = null, session = null, pcName = '', playing = false, statsTimer = null, prev = null, overlayOn = false, lastBack = 0, msgTimer = null;
   let update = null, updating = false, lastStats = null;
 
@@ -43,6 +46,7 @@ const SV = (() => {
 
   function showIdle() {
     playing = false;
+    try { A.setStreaming(false); } catch { }
     $('#idle').classList.remove('hidden');
     $('#overlay').classList.add('hidden');
     setReady('Pronta pra receber');
@@ -51,6 +55,7 @@ const SV = (() => {
 
   function showVideo() {
     playing = true;
+    try { A.setStreaming(true); } catch { }
     $('#idle').classList.add('hidden');
     if (overlayOn) $('#overlay').classList.remove('hidden');
   }
@@ -68,6 +73,8 @@ const SV = (() => {
 
   function closePc() {
     clearInterval(statsTimer); statsTimer = null; prev = null;
+    dcFast = null; dcRel = null;
+    soltarTudo();
     if (pc) { try { pc.close(); } catch { } }
     pc = null;
     session = null;
@@ -106,6 +113,17 @@ const SV = (() => {
         audioEl.srcObject = st;
         document.body.appendChild(audioEl);
         audioEl.play().catch(err => log('som: ' + err.message));
+      }
+    };
+    p.ondatachannel = e => {
+      const ch = e.channel;
+      if (ch.label === 'svr') {
+        dcRel = ch;
+        ch.onopen = () => { for (const i in padNames) sendRel({ t: 'padname', i: +i, name: padNames[i] }); };
+        ch.onmessage = ev => fromPcData(ev.data);
+      } else {
+        dcFast = ch;
+        ch.onmessage = ev => fromPcData(ev.data);
       }
     };
     p.onconnectionstatechange = () => {
@@ -160,7 +178,7 @@ const SV = (() => {
       `<div><b>${s.w || '?'}×${s.h || '?'}</b> · <b>${Math.round(s.fps || 0)}</b> fps · <b>${s.mbps != null ? s.mbps.toFixed(1) : '…'}</b> Mbps</div>` +
       `<div>espera <b>${Math.round(s.jb || 0)}</b> ms · decodificação <b>${(s.dec || 0).toFixed(1)}</b> ms (${dec})</div>` +
       `<div>rede <b>${Math.round(s.rtt || 0)}</b> ms ida e volta · perdas <b>${s.lost || 0}</b></div>` +
-      `<div class="tip">O atraso total aparece no PC. OK esconde isto.</div>` +
+      `<div class="tip">O atraso total aparece no PC. Menu ou Info esconde isto.</div>` +
       (LOGS.length ? `<div class="logs">${LOGS.slice(-4).map(l => l.replace(/[<&]/g, '')).join('<br>')}</div>` : '');
   }
 
@@ -217,15 +235,79 @@ const SV = (() => {
   function updateFailed(e) { updating = false; msg('Não deu pra atualizar: ' + e, 5000); if (update) updateAvailable(update); }
   function refresh() { refreshInfo(); }
 
+  // ---------- controle e mouse ----------
+  function sendFast(m) { if (dcFast && dcFast.readyState === 'open') { try { dcFast.send(JSON.stringify(m)); } catch { } } }
+  function sendRel(m) { if (dcRel && dcRel.readyState === 'open') { try { dcRel.send(JSON.stringify(m)); } catch { } } }
+
+  function fromPcData(d) {
+    let m; try { m = JSON.parse(d); } catch { return; }
+    if (m.t === 'rumble') { try { A.rumble(m.i, m.l | 0, m.s | 0); } catch { } }
+  }
+
+  // Controle de videogame (o Kotlin chama a cada mudança).
+  function pad(i, b, lx, ly, rx, ry, lt, rt) {
+    padState[i] = [i, b, lx, ly, rx, ry, lt, rt];
+    sendFast({ t: 'p', v: padState[i] });
+  }
+  // O canal rápido pode perder pacote: reenvia o estado de vez em quando pra nada ficar "preso".
+  setInterval(() => { for (const i in padState) sendFast({ t: 'p', v: padState[i] }); }, 100);
+
+  function padConnected(i, name) {
+    padNames[i] = name;
+    msg('Controle ' + (i + 1) + ' conectado: ' + name);
+    sendRel({ t: 'padname', i, name });
+  }
+  function padOff(i) {
+    delete padNames[i]; delete padState[i];
+    sendRel({ t: 'px', i });
+    msg('Controle ' + (i + 1) + ' desconectado');
+  }
+
+  // Controle remoto como mouse: setinhas mexem (acelerando), OK clica, segurar OK = botão direito.
+  const held = new Set();
+  let moveTimer = null, moveT0 = 0, okTimer = null, okLong = false;
+  function click(b) { sendRel({ t: 'mb', b, d: 1 }); sendRel({ t: 'mb', b, d: 0 }); }
+  function moveTick() {
+    const t = (performance.now() - moveT0) / 1000;
+    const v = Math.round(Math.min(34, 3 + t * t * 45));
+    let dx = 0, dy = 0;
+    if (held.has('left')) dx -= v;
+    if (held.has('right')) dx += v;
+    if (held.has('up')) dy -= v;
+    if (held.has('down')) dy += v;
+    if (dx || dy) sendFast({ t: 'mm', dx, dy });
+  }
+  function soltarTudo() {
+    held.clear(); clearInterval(moveTimer); moveTimer = null; clearTimeout(okTimer);
+  }
+  function togglePanel() {
+    overlayOn = !overlayOn;
+    $('#overlay').classList.toggle('hidden', !overlayOn);
+    if (overlayOn) drawOverlay();
+  }
+  function rk(k, down) {
+    if (!playing) return;
+    switch (k) {
+      case 'ok':
+        if (down) { okLong = false; clearTimeout(okTimer); okTimer = setTimeout(() => { okLong = true; click('r'); }, 550); }
+        else { clearTimeout(okTimer); if (!okLong) click('l'); }
+        return;
+      case 'play': if (down) sendRel({ t: 'key', vk: 179 }); return;
+      case 'next': if (down) sendRel({ t: 'key', vk: 176 }); return;
+      case 'prev': if (down) sendRel({ t: 'key', vk: 177 }); return;
+      case 'wheelup': if (down) sendRel({ t: 'wh', d: 240 }); return;
+      case 'wheeldown': if (down) sendRel({ t: 'wh', d: -240 }); return;
+      case 'panel': if (down) togglePanel(); return;
+    }
+    if (down) held.add(k); else held.delete(k);
+    if (held.size && !moveTimer) { moveT0 = performance.now(); moveTick(); moveTimer = setInterval(moveTick, 16); }
+    if (!held.size) { clearInterval(moveTimer); moveTimer = null; }
+  }
+
+  // Fora da transmissão, OK instala a atualização.
   document.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.keyCode === 23 || e.keyCode === 66) {
-      if (playing) {
-        overlayOn = !overlayOn;
-        $('#overlay').classList.toggle('hidden', !overlayOn);
-        if (overlayOn) drawOverlay();
-      } else if (update && !updating) {
-        updating = true; updateProgress(0); A.installUpdate();
-      }
+      if (!playing && update && !updating) { updating = true; updateProgress(0); A.installUpdate(); }
       e.preventDefault();
     }
   });
@@ -233,5 +315,5 @@ const SV = (() => {
   refreshInfo();
   setInterval(() => { if (!playing) refreshInfo(); }, 5000);
 
-  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, refresh };
+  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, refresh, pad, padConnected, padOff, rk };
 })();

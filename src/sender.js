@@ -46,8 +46,9 @@ function preferirCodec(tr, codec) {
 }
 
 class Sender {
-  constructor({ send, onState, onStats, log }) {
+  constructor({ send, onState, onStats, log, onInput }) {
     this.send = send; this.onState = onState || (() => { }); this.onStats = onStats || (() => { });
+    this.onInput = onInput || (() => { });
     this.log = log || (() => { });
     this.pc = null; this.stream = null; this.q = QUALIDADES.fluido; this.session = 0; this.tvStats = null; this.prev = null; this.timer = null;
   }
@@ -78,9 +79,12 @@ class Sender {
       preferirCodec(tr, codec || 'auto');
     }
     if (a) pc.addTransceiver(a, { direction: 'sendonly', streams: [new MediaStream([a])] });
-    // Canal pra medir o tempo de ida e volta e, na v0.2, receber o controle remoto.
+    // Canais de dados com a TV: "sv" rápido (controle e mouse, sem fila nem reenvio)
+    // e "svr" confiável (cliques, teclas, nomes dos controles, vibração).
     this.dc = pc.createDataChannel('sv', { ordered: false, maxRetransmits: 0 });
     this.dc.onmessage = e => this.onData(e.data);
+    this.dcRel = pc.createDataChannel('svr');
+    this.dcRel.onmessage = e => this.onData(e.data);
     const offer = await pc.createOffer();
     offer.sdp = mexerFmtp(offer.sdp, /^opus$/i, { 'sprop-stereo': 1, stereo: 1, maxaveragebitrate: 256000, usedtx: 0 });
     await pc.setLocalDescription(offer);
@@ -111,7 +115,13 @@ class Sender {
 
   onData(d) {
     let m; try { m = JSON.parse(d); } catch { return; }
-    if (m.t === 'ping') { try { this.dc.send(JSON.stringify({ t: 'pong', id: m.id })); } catch { } }
+    if (m.t === 'ping') { try { this.dc.send(JSON.stringify({ t: 'pong', id: m.id })); } catch { } return; }
+    this.onInput(m);
+  }
+
+  // Manda algo pra TV pelo canal confiável (ex: vibração do controle).
+  sendTv(m) {
+    if (this.dcRel && this.dcRel.readyState === 'open') { try { this.dcRel.send(JSON.stringify(m)); } catch { } }
   }
 
   async ajustarEnvio() {

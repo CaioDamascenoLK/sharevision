@@ -12,6 +12,7 @@ const net = require('net');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 let autoUpdater = null;
 try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* rodando sem o pacote */ }
 
@@ -141,6 +142,66 @@ function setupCapture() {
   });
 }
 
+// ---------- controle e mouse (ajudante do Windows) ----------
+// Um PowerShell que fica aberto e compila um pedacinho de C#: cria os controles de Xbox
+// virtuais (driver ViGEmBus) e mexe o mouse. Os comandos vão um por linha.
+let helper = null, helperStatus = process.platform === 'win32' ? 'iniciando' : 'so-windows', helperRestart = null;
+const vendorDir = () => app.isPackaged ? path.join(process.resourcesPath, 'vendor') : path.join(__dirname, 'vendor');
+function installerPath() {
+  for (const ext of ['.exe', '.msi']) { const f = path.join(vendorDir(), 'ViGEmBus_setup' + ext); if (fs.existsSync(f)) return f; }
+  return null;
+}
+
+function startHelper() {
+  if (process.platform !== 'win32' || helper) return;
+  const tmp = path.join(app.getPath('userData'), 'helper.ps1');
+  try { fs.writeFileSync(tmp, fs.readFileSync(path.join(__dirname, 'src/helper.ps1'), 'utf8')); } catch (e) { helperStatus = 'erro'; return; }
+  const dll = path.join(vendorDir(), 'Nefarius.ViGEm.Client.dll');
+  const h = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp, '-Dll', dll], { windowsHide: true });
+  helper = h;
+  let buf = '';
+  h.stdout.on('data', d => {
+    buf += d.toString();
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); }
+      else if (l.startsWith('R ')) { const [, pi, big, small] = l.split(' '); send('rumble', { i: +pi, l: +big, s: +small }); }
+      else if (l) console.log('[ajudante]', l);
+    }
+  });
+  h.stderr.on('data', d => console.warn('[ajudante]', d.toString()));
+  h.on('exit', () => { if (helper === h) { helper = null; if (helperStatus === 'ok') helperStatus = 'caiu'; pushHelper(); if (!quitting) setTimeout(startHelper, 2000); } });
+}
+
+function restartHelper() {
+  if (helper) { const h = helper; helper = null; try { h.stdin.write('Q\n'); } catch { } setTimeout(() => h.kill(), 500); }
+  helperStatus = 'iniciando'; pushHelper();
+  setTimeout(startHelper, 700);
+}
+
+function helperSend(line) { if (process.env.SV_LOG_INPUT) console.log('INPUT ' + line); if (helper) { try { helper.stdin.write(line + '\n'); } catch { } } }
+function pushHelper() { send('helper', { status: helperStatus, installer: !!installerPath() }); }
+
+const int = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v || 0)));
+const TECLAS = new Set([176, 177, 178, 179, 173, 174, 175]); // mídia e volume
+function onInput(m) {
+  switch (m.t) {
+    case 'p': {
+      const v = m.v || [];
+      helperSend(['P', int(v[0], 0, 3), int(v[1], 0, 0xffff), int(v[2], -32768, 32767), int(v[3], -32768, 32767),
+        int(v[4], -32768, 32767), int(v[5], -32768, 32767), int(v[6], 0, 255), int(v[7], 0, 255)].join(' '));
+      break;
+    }
+    case 'px': helperSend('X ' + int(m.i, 0, 3)); break;
+    case 'off': for (let i = 0; i < 4; i++) helperSend('X ' + i); break;
+    case 'mm': helperSend('M ' + int(m.dx, -500, 500) + ' ' + int(m.dy, -500, 500)); break;
+    case 'mb': helperSend('B ' + (['l', 'r', 'm'].includes(m.b) ? m.b : 'l') + ' ' + (m.d ? 1 : 0)); break;
+    case 'wh': helperSend('W ' + int(m.d, -1200, 1200)); break;
+    case 'key': if (TECLAS.has(+m.vk)) helperSend('K ' + (+m.vk)); break;
+  }
+}
+
 // ---------- janela e bandeja ----------
 let blocker = null;
 function setCasting(on, label) {
@@ -213,6 +274,15 @@ ipcMain.on('casting', (e, s) => setCasting(s.on, s.label));
 ipcMain.handle('update:check', () => { if (autoUpdater && app.isPackaged) autoUpdater.checkForUpdates().catch(() => { }); return app.isPackaged; });
 ipcMain.handle('update:install', () => { quitting = true; autoUpdater.quitAndInstall(false, true); });
 ipcMain.on('open', (e, url) => shell.openExternal(url));
+ipcMain.on('input', (e, m) => onInput(m));
+ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
+ipcMain.handle('helper:restart', () => { restartHelper(); return true; });
+ipcMain.handle('vigem:install', async () => {
+  const f = installerPath();
+  if (!f) return false;
+  const err = await shell.openPath(f); // o instalador pede permissão de administrador sozinho
+  return !err;
+});
 
 // ---------- início ----------
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -227,8 +297,9 @@ else {
     tray.setContextMenu(trayMenu(false));
     tray.on('click', showWin);
     startFinder();
+    startHelper();
     setupUpdater();
   });
-  app.on('before-quit', () => { quitting = true; closeSock(); });
+  app.on('before-quit', () => { quitting = true; closeSock(); if (helper) { try { helper.stdin.write('Q\n'); } catch { } setTimeout(() => helper && helper.kill(), 300); } });
   app.on('window-all-closed', () => { });
 }

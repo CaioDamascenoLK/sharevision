@@ -9,6 +9,7 @@ let sources = [], srcTab = 'screen', selSrc = null;
 // cast = { tv, stream, sender, phase: 'conectando'|'ao-vivo'|'reconectando', userStop }
 let cast = null;
 let retryTimer = null;
+let helperInfo = { status: 'iniciando', installer: false }, tvPads = {}, recheckTimer = null;
 
 function toast(msg, ms = 3500) {
   const t = el('div', 'toast', esc(msg));
@@ -158,6 +159,11 @@ async function negociar() {
     },
     onStats: renderStats,
     log: registro,
+    onInput: m => {
+      if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
+      if (m.t === 'px') { delete tvPads[m.i]; renderPads(); }
+      sv.input(m);
+    },
   });
   const tvInfo = tvs.find(t => t.id === c.tv.id) || c.tv;
   await c.sender.start(c.stream, cfg.quality, cfg.codec, { w: tvInfo.w, h: tvInfo.h });
@@ -167,6 +173,7 @@ function perdeu() {
   if (!cast || cast.userStop || cast.phase === 'reconectando') return;
   if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
   if (cast.sender) cast.sender.stopPeer();
+  sv.input({ t: 'off' });
   cast.phase = 'reconectando';
   cast.falhas = (cast.falhas || 0) + 1;
   // Depois de algumas tentativas pelo mesmo TCP, derruba e liga de novo do zero.
@@ -204,6 +211,8 @@ async function stopCast(byUser) {
   if (c.sender) c.sender.stop(); else if (c.stream) c.stream.getTracks().forEach(t => t.stop());
   sv.sigClose();
   sv.casting({ on: false });
+  sv.input({ t: 'off' });
+  tvPads = {}; renderPads();
   $('#preview').srcObject = null;
   $('#previewOff').classList.remove('hidden');
   $('#stats').innerHTML = '';
@@ -296,6 +305,54 @@ function renderUpdate(u) {
   }
 }
 
+// ---------- controles ----------
+function renderHelper() {
+  const box = $('#padStatus');
+  const st = helperInfo.status || '';
+  box.className = 'pad-status';
+  box.innerHTML = '';
+  const txt = el('span');
+  if (st === 'ok') { box.classList.add('ok'); txt.textContent = 'Controle virtual pronto. Os controles da TV aparecem no PC como controle de Xbox.'; }
+  else if (st.startsWith('sem-driver')) {
+    box.classList.add('warn');
+    txt.textContent = recheckTimer ? 'Instalando o driver… quando o instalador terminar, isto atualiza sozinho.' : 'Falta o driver de controle virtual (ViGEmBus). Instala uma vez só e pede permissão de administrador.';
+  }
+  else if (st === 'iniciando') txt.textContent = 'Preparando o controle virtual…';
+  else if (st === 'so-windows') txt.textContent = 'Controle e mouse pela TV só funcionam no Windows.';
+  else if (st === 'sem-dll') { box.classList.add('warn'); txt.textContent = 'O controle virtual não carregou. O mouse pelo controle remoto funciona mesmo assim.'; }
+  else { box.classList.add('warn'); txt.textContent = 'O ajudante de controle parou (' + st + ').'; }
+  box.prepend(el('i', 'dot'));
+  box.appendChild(txt);
+  if (st.startsWith('sem-driver') && helperInfo.installer && !recheckTimer) {
+    const b = el('button', 'primary small', 'Instalar driver');
+    b.onclick = async () => {
+      if (!(await sv.installDriver())) { toast('Não achei o instalador do driver.'); return; }
+      // Fica conferindo até o driver aparecer (até 3 minutos).
+      let n = 0;
+      recheckTimer = setInterval(() => {
+        n++;
+        if (helperInfo.status === 'ok' || n > 45) { clearInterval(recheckTimer); recheckTimer = null; renderHelper(); return; }
+        sv.restartHelper();
+      }, 4000);
+      renderHelper();
+    };
+    box.appendChild(b);
+  }
+  if (st.startsWith('sem-driver') || st === 'caiu') {
+    const r = el('button', 'small', 'Verificar de novo');
+    r.onclick = () => sv.restartHelper();
+    box.appendChild(r);
+  }
+}
+
+function renderPads() {
+  const box = $('#padList');
+  box.innerHTML = '';
+  for (const [i, name] of Object.entries(tvPads)) {
+    box.appendChild(el('div', 'pad', `🎮 <b>Controle ${+i + 1}</b> <span>${esc(name)}</span>`));
+  }
+}
+
 // ---------- início ----------
 (async () => {
   const i = await sv.init();
@@ -334,6 +391,9 @@ function renderUpdate(u) {
   sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
+  sv.onHelper(h => { helperInfo = h; renderHelper(); });
+  sv.onRumble(r => { if (cast && cast.sender) cast.sender.sendTv({ t: 'rumble', i: r.i, l: r.l, s: r.s }); });
+  helperInfo = await sv.helper(); renderHelper();
 
   renderTvs();
   sv.refreshTvs();
