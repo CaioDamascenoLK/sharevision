@@ -41,3 +41,8 @@ contextBridge.exposeInMainWorld('sv', {
   onStopRequest: on('cast:stop-request'),
   onUpdate: on('update'),
 });
+
+// Recebe da página o canal direto do som e passa pro processo principal.
+window.addEventListener('message', e => {
+  if (e.data === 'sv-audio-port' && e.ports && e.ports[0]) ipcRenderer.postMessage('audio-port', null, [e.ports[0]]);
+});

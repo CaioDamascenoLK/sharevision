@@ -539,6 +539,21 @@ ipcMain.on('input', (e, m) => onInput(m));
 ipcMain.handle('tv:update', (e, id) => updateTv(id));
 ipcMain.handle('native:start', (e, o) => startNativo(o));
 ipcMain.on('audio', (e, buf) => { if (nativo) nativo.sendAudio(Buffer.from(buf)); });
+// Canal direto da linha de áudio (não depende da janela estar aberta).
+let audioPort = null;
+ipcMain.on('audio-port', e => {
+  const p = e.ports && e.ports[0];
+  if (!p) return;
+  if (audioPort) { try { audioPort.close(); } catch { } }
+  audioPort = p;
+  p.on('message', ev => {
+    const d = ev.data;
+    if (!nativo || !d) return;
+    // Chega como Int16Array: pega os bytes dela (Buffer.from(array) cortaria cada número num byte só).
+    nativo.sendAudio(ArrayBuffer.isView(d) ? Buffer.from(d.buffer, d.byteOffset, d.byteLength) : Buffer.from(d));
+  });
+  p.start();
+});
 ipcMain.handle('native:stop', async () => { if (nativo) nativo.stop(); await desligarTelaVirtual(); return true; });
 ipcMain.handle('vdd:info', () => vddInfo());
 ipcMain.handle('vdd:install', () => { instalarVdd(); return true; });

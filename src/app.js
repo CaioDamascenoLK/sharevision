@@ -144,6 +144,10 @@ async function ligarSom() {
     const src = audioCtx.createMediaStreamSource(st);
     const node = new AudioWorkletNode(audioCtx, 'sv-pcm', { channelCount: 2, channelCountMode: 'explicit' });
     node.port.onmessage = e => sv.audio(e.data);
+    // Canal direto da linha de áudio pro processo principal (ver audio-worklet.js).
+    const ch = new MessageChannel();
+    node.port.postMessage({ porta: ch.port2 }, [ch.port2]);
+    window.postMessage('sv-audio-port', '*', [ch.port1]);
     const mudo = audioCtx.createGain(); mudo.gain.value = 0; // o worklet precisa estar ligado na saída pra rodar
     src.connect(node); node.connect(mudo); mudo.connect(audioCtx.destination);
     registro('som: capturando (' + (cfg.audio === 'tv' ? 'só na TV' : 'no PC e na TV') + ')');
