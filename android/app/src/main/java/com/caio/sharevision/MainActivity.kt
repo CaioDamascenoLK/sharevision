@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var web: WebView
+    private lateinit var root: FrameLayout
     private lateinit var video: NativeVideo
     private lateinit var audio: NativeAudio
     @Volatile var nativeOn = false
@@ -99,41 +100,9 @@ class MainActivity : Activity() {
         }
 
         WebView.setWebContentsDebuggingEnabled(true) // chrome://inspect pelo PC, pra depurar
-        web = WebView(this)
-        web.setBackgroundColor(0xFF000000.toInt())
-        web.isFocusable = true
-        web.isFocusableInTouchMode = true
-        with(web.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = true
-        }
-        web.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                pageReady = true
-            }
-
-            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                // A WebView travou (falta de memória, por exemplo): recomeça a tela do zero.
-                Log.w(TAG, "WebView caiu, recriando")
-                main.post { recreate() }
-                return true
-            }
-        }
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                Log.d(TAG, "js: ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
-                return true
-            }
-
-            // Sem isso a WebView mostra um ícone cinza de "play" antes do vídeo começar.
-            override fun getDefaultVideoPoster(): Bitmap =
-                Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        }
-        web.addJavascriptInterface(Bridge(), "Android")
+        web = criarWeb()
         // Vídeo nativo numa SurfaceView embaixo; a página (WebView transparente) por cima, pros avisos.
-        val root = FrameLayout(this)
+        root = FrameLayout(this)
         root.setBackgroundColor(0xFF000000.toInt())
         val surface = SurfaceView(this)
         surface.visibility = View.GONE
@@ -154,6 +123,61 @@ class MainActivity : Activity() {
         main.postDelayed({ Updater.check(this) }, 4000)
     }
 
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+    private fun criarWeb(): WebView {
+        val w = WebView(this)
+        w.setBackgroundColor(0)
+        w.isFocusable = true
+        w.isFocusableInTouchMode = true
+        with(w.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = true
+        }
+        w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                pageReady = true
+                // Página nova (por ex. depois de ser recriada): já entra no modo do vídeo nativo se ele estiver rodando.
+                if (nativeOn) view?.evaluateJavascript("SV.nativeVideo(true)", null)
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                // O Android matou a página (TV com pouca memória). Recria SÓ a página: vídeo, som,
+                // controle e a conexão com o PC continuam de pé.
+                Log.w(TAG, "WebView caiu, recriando só a página")
+                main.post { trocarWeb() }
+                return true
+            }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                Log.d(TAG, "js: ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                return true
+            }
+
+            // Sem isso a WebView mostra um ícone cinza de "play" antes do vídeo começar.
+            override fun getDefaultVideoPoster(): Bitmap =
+                Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        }
+        w.addJavascriptInterface(Bridge(), "Android")
+        return w
+    }
+
+    private fun trocarWeb() {
+        if (isDestroyed) return
+        val velha = web
+        val idx = root.indexOfChild(velha)
+        root.removeView(velha)
+        try { velha.destroy() } catch (_: Exception) { }
+        pageReady = false
+        web = criarWeb()
+        root.addView(web, if (idx >= 0) idx else root.childCount, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web.loadUrl("file:///android_asset/receiver.html")
+        web.requestFocus()
+        sendCtl(JSONObject().put("t", "log").put("m", "a TV ficou sem memória e recriou a página (vídeo e som seguiram)").toString())
+    }
+
     @Suppress("DEPRECATION")
     private fun hideSystemUi() {
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -170,7 +194,7 @@ class MainActivity : Activity() {
     // ---------- ponte com o JavaScript ----------
 
     fun toJs(code: String) {
-        main.post { if (!isDestroyed) web.evaluateJavascript(code, null) }
+        main.post { if (!isDestroyed) try { web.evaluateJavascript(code, null) } catch (_: Exception) { } }
     }
 
     // Vídeo nativo começou/parou. A página (tela de espera) fica por cima do vídeo e o JavaScript
@@ -179,7 +203,7 @@ class MainActivity : Activity() {
     // (Não dá pra esconder a WebView aqui: com ela invisível, a TV para de rodar a página até
     // alguém apertar um botão, e aí tudo trava junto.)
     fun nativePage(on: Boolean) {
-        web.evaluateJavascript("SV.nativeVideo($on)", null)
+        try { web.evaluateJavascript("SV.nativeVideo($on)", null) } catch (_: Exception) { }
     }
 
     // Manda uma linha JSON pro PC pela conexão de controle (a mesma da sinalização).

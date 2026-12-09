@@ -226,7 +226,7 @@ class NativeVideo(private val act: MainActivity, private val surfaceView: Surfac
             }
         } catch (e: Exception) {
             Log.d(MainActivity.TAG, "vídeo nativo: ${e.message}")
-            if (running && conn === s) act.toJs("SV.log(" + JSONObject.quote("vídeo nativo parou: ${e.message}") + ")")
+            if (running && conn === s) act.sendCtl(JSONObject().put("t", "log").put("m", "vídeo nativo parou na TV: ${e.javaClass.simpleName} ${e.message ?: ""}").toString())
         } finally {
             outThread?.interrupt()
             try { codec?.stop() } catch (_: Exception) { }

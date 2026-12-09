@@ -28,7 +28,8 @@ class NativeAudio(private val act: MainActivity) {
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
         const val MAX_ATRASO_MS = 150 // além do buffer da TV: passou disso, dá UM pulo pra alcançar
         const val ALVO_MS = 40 // depois do pulo, fica com essa folga
-        const val COLCHAO_MS = 60 // reserva que junta antes de tocar (e de novo se faltar som)
+        const val COLCHAO_MS = 60 // reserva inicial que junta antes de tocar
+        const val COLCHAO_MAX_MS = 240 // cresce até aqui se continuar faltando som (limitado ao buffer da TV)
     }
 
     @Volatile private var running = false
@@ -102,7 +103,8 @@ class NativeAudio(private val act: MainActivity) {
             val alvoFrames = bufFrames + RATE * ALVO_MS / 1000
             // Colchão: só toca com uma reserva de 60 ms. Sem isso, cada variaçãozinha do Wi-Fi vira um
             // buraco no som (a TV tocava cada pedaço no instante em que chegava).
-            val colchao = RATE * COLCHAO_MS / 1000
+            var colchao = RATE * COLCHAO_MS / 1000
+            val colchaoMax = minOf(RATE * COLCHAO_MAX_MS / 1000, maxOf(RATE * COLCHAO_MS / 1000, t.bufferSizeInFrames - RATE * 10 / 1000))
             var tocando = false
             var pulando = false
             var pulos = 0
@@ -133,14 +135,15 @@ class NativeAudio(private val act: MainActivity) {
                 // Faltou som: pausa, junta a reserva de novo e volta (um respiro em vez de picotar sem parar).
                 if (tocando && Build.VERSION.SDK_INT >= 24) {
                     val f = t.underrunCount
-                    if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++ }
+                    // Faltou: a reserva era pouca pra esse Wi-Fi. Cresce 20 ms (até 240) e junta de novo.
+                    if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++; colchao = minOf(colchaoMax, colchao + RATE * 20 / 1000) }
                 }
                 val agora = System.currentTimeMillis()
                 if (agora - ultimoAviso > 5000) {
                     ultimoAviso = agora
                     val f = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else 0
                     if (f > faltasAviso || pulos > 0 || reservas > 0) {
-                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltasAviso}x, refez a reserva ${reservas}x, pulou ${pulos}x (últimos 5 s)").toString())
+                        act.sendCtl(JSONObject().put("t", "log").put("m", "som nativo: faltou som ${f - faltasAviso}x, refez a reserva ${reservas}x (agora ${colchao * 1000 / RATE} ms), pulou ${pulos}x (últimos 5 s)").toString())
                     }
                     faltasAviso = f; pulos = 0; reservas = 0
                 }
