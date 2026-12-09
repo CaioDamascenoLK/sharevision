@@ -31,7 +31,7 @@
 github.com/CaioDamascenoLK/sharevision/releases/latest/download/ShareVision-TV.apk
 ```
 
-After that, the TV app warns you when there's a new version: press OK to update.
+After that, **update the TV from the PC**: when the TV app is older than the PC app, its card shows an **Update the TV** button. The TV downloads the new version by itself; on Android 12+ later updates install without any prompt. (Pressing OK on the TV's "new version" banner also works.)
 
 For the best result: PC on cable or 5 GHz Wi-Fi, TV on 5 GHz.
 

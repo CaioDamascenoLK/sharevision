@@ -47,28 +47,66 @@ object Updater {
         return c
     }
 
+    // Pergunta pro GitHub qual é a última versão. Devolve (versão, link do APK) ou null.
+    private fun fetchLatest(): Pair<String, String>? {
+        val c = get(API)
+        if (c.responseCode != 200) return null
+        val j = JSONObject(c.inputStream.bufferedReader().readText())
+        val tag = j.optString("tag_name")
+        val assets = j.optJSONArray("assets") ?: return null
+        var url: String? = null
+        for (i in 0 until assets.length()) {
+            val o = assets.getJSONObject(i)
+            if (o.optString("name").endsWith(".apk")) url = o.optString("browser_download_url")
+        }
+        return if (url != null) Pair(tag.removePrefix("v"), url) else null
+    }
+
     fun check(a: MainActivity) {
         Thread {
             try {
-                val c = get(API)
-                if (c.responseCode != 200) return@Thread
-                val j = JSONObject(c.inputStream.bufferedReader().readText())
-                val tag = j.optString("tag_name")
-                val assets = j.optJSONArray("assets") ?: return@Thread
-                var url: String? = null
-                for (i in 0 until assets.length()) {
-                    val o = assets.getJSONObject(i)
-                    if (o.optString("name").endsWith(".apk")) url = o.optString("browser_download_url")
-                }
-                if (url != null && newer(tag, BuildConfig.VERSION_NAME)) {
+                val (tag, url) = fetchLatest() ?: return@Thread
+                if (newer(tag, BuildConfig.VERSION_NAME)) {
                     apkUrl = url
-                    latest = tag.removePrefix("v")
-                    a.toJs("SV.updateAvailable(" + JSONObject.quote(latest) + ")")
+                    latest = tag
+                    a.toJs("SV.updateAvailable(" + JSONObject.quote(tag) + ")")
                 }
             } catch (e: Exception) {
                 Log.d(MainActivity.TAG, "update check: ${e.message}")
             }
         }.start()
+    }
+
+    private fun status(a: MainActivity, code: String, p: Int = 0, m: String = "") {
+        a.toJs("SV.updateStatus(" + JSONObject.quote(code) + ",$p," + JSONObject.quote(m) + ")")
+    }
+
+    @Volatile private var waitingPermission = false
+
+    // Pedido do PC (ou do OK na tela): procura a versão nova e instala.
+    fun installLatest(a: MainActivity) {
+        if (busy) return
+        Thread {
+            try {
+                status(a, "procurando")
+                val r = fetchLatest()
+                if (r == null) { status(a, "erro", 0, "não consegui falar com o GitHub"); return@Thread }
+                if (!newer(r.first, BuildConfig.VERSION_NAME)) { status(a, "em-dia", 0, BuildConfig.VERSION_NAME); return@Thread }
+                apkUrl = r.second
+                latest = r.first
+                a.runOnUiThread { install(a) }
+            } catch (e: Exception) {
+                status(a, "erro", 0, e.message ?: "erro")
+            }
+        }.start()
+    }
+
+    // Voltou da tela de permissão: se liberou, continua sozinho.
+    fun resumed(a: MainActivity) {
+        if (!waitingPermission) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !a.packageManager.canRequestPackageInstalls()) return
+        waitingPermission = false
+        install(a)
     }
 
     fun install(a: MainActivity) {
@@ -77,7 +115,8 @@ object Updater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !a.packageManager.canRequestPackageInstalls()) {
             try {
                 a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.packageName)))
-                a.toJs("SV.updateFailed(" + JSONObject.quote("libere \"instalar apps desconhecidos\" pro ShareVision e tente de novo") + ")")
+                waitingPermission = true
+                status(a, "permissao")
                 return
             } catch (e: ActivityNotFoundException) {
                 // Algumas TVs não têm essa tela: segue e deixa o instalador do sistema perguntar.
@@ -101,14 +140,16 @@ object Updater {
                             done += n
                             if (total > 0) {
                                 val pct = (done * 100 / total).toInt()
-                                if (pct != lastPct && pct % 5 == 0) { lastPct = pct; a.toJs("SV.updateProgress($pct)") }
+                                if (pct != lastPct && pct % 5 == 0) { lastPct = pct; status(a, "baixando", pct) }
                             }
                         }
                     }
                 }
-                a.toJs("SV.updateProgress(100)")
+                status(a, "instalando", 100)
                 val pi = a.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                // Android 12+: se o ShareVision foi instalado por ele mesmo, atualiza sem perguntar nada.
+                if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 val id = pi.createSession(params)
                 pi.openSession(id).use { s ->
                     s.openWrite("sharevision.apk", 0, f.length()).use { out ->
@@ -122,7 +163,7 @@ object Updater {
                 }
             } catch (e: Exception) {
                 Log.w(MainActivity.TAG, "update: ${e.message}")
-                a.toJs("SV.updateFailed(" + JSONObject.quote(e.message ?: "erro") + ")")
+                status(a, "erro", 0, e.message ?: "erro")
             } finally {
                 busy = false
             }
@@ -137,14 +178,27 @@ class InstallReceiver : BroadcastReceiver() {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                MainActivity.current?.toJs("SV.updateStatus('confirme',100,'')")
                 ctx.startActivity(confirm)
             }
             PackageInstaller.STATUS_SUCCESS -> { }
             else -> {
                 val m = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "código $status"
                 Toast.makeText(ctx, "ShareVision: não deu pra atualizar ($m)", Toast.LENGTH_LONG).show()
-                MainActivity.current?.toJs("SV.updateFailed(" + JSONObject.quote(m) + ")")
+                MainActivity.current?.toJs("SV.updateStatus('erro',0," + JSONObject.quote(m) + ")")
             }
+        }
+    }
+}
+
+/** Depois de atualizar, abre o ShareVision de novo sozinho (quando o Android deixa). */
+class UpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        try {
+            ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            Log.d(MainActivity.TAG, "não deu pra reabrir: ${e.message}")
         }
     }
 }

@@ -3,7 +3,21 @@ const $ = s => document.querySelector(s);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-let cfg = {}, platform = 'win32';
+let cfg = {}, platform = 'win32', appVersion = '0.0.0';
+const tvUpd = {}; // id -> { s, p, m }
+const verParts = v => String(v || '0').replace(/^v/, '').split('.').map(x => parseInt(x, 10) || 0);
+function maisNova(a, b) { const x = verParts(a), y = verParts(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; }
+const UPD_PC = {
+  procurando: () => 'Procurando a versão nova…',
+  baixando: u => 'A TV está baixando… ' + (u.p || 0) + '%',
+  instalando: () => 'Instalando na TV…',
+  confirme: () => 'Confirme a atualização na TV (OK no controle)',
+  permissao: () => 'Na TV: libere "instalar apps desconhecidos" pro ShareVision e volte pro app',
+  reiniciando: () => 'Atualizada! O app da TV está reiniciando…',
+  'em-dia': () => 'A TV já está na versão mais nova',
+  antiga: () => 'O app desta TV é antigo demais pra atualizar pelo PC. Atualize uma última vez pelo Downloader; depois disso é por aqui.',
+  erro: u => 'Não deu pra atualizar: ' + (u.m || 'erro'),
+};
 let tvs = [];
 let sources = [], srcTab = 'screen', selSrc = null;
 // cast = { tv, stream, sender, phase: 'conectando'|'ao-vivo'|'reconectando', userStop }
@@ -41,6 +55,18 @@ function renderTvs() {
     const d = el('div', 'tv' + (on ? ' on' : ''));
     const sub = [tv.ip, tv.w && tv.h ? Math.max(tv.w, tv.h) + '×' + Math.min(tv.w, tv.h) : null, 'app ' + tv.ver].filter(Boolean).join(' · ');
     d.innerHTML = `<div class="ic"></div><div class="info"><div class="name">${esc(tv.name)}</div><div class="sub">${esc(sub)}${tv.busy && !on ? ' · ocupada' : ''}</div></div>`;
+    // App da TV mais velho que o do PC: oferece atualizar dali mesmo.
+    const u = tvUpd[tv.id];
+    if (u || (maisNova(appVersion, tv.ver) && !on)) {
+      const info = d.querySelector('.info');
+      if (u && UPD_PC[u.s]) info.appendChild(el('div', 'upd-line' + (u.s === 'erro' || u.s === 'antiga' ? ' bad' : ''), esc(UPD_PC[u.s](u))));
+      const ocupado = u && !['erro', 'antiga', 'em-dia', 'reiniciando'].includes(u.s);
+      if (maisNova(appVersion, tv.ver) && !ocupado && !on) {
+        const ub = el('button', 'small upd-btn', 'Atualizar a TV (' + esc(tv.ver) + ' → ' + esc(appVersion) + ')');
+        ub.onclick = () => { tvUpd[tv.id] = { s: 'procurando' }; renderTvs(); sv.updateTv(tv.id); };
+        info.appendChild(ub);
+      }
+    }
     const b = el('button', on ? 'danger' : 'primary', on ? 'Parar' : 'Transmitir');
     b.onclick = () => on ? stopCast(true) : castTo(tv);
     d.appendChild(b);
@@ -356,7 +382,7 @@ function renderPads() {
 // ---------- início ----------
 (async () => {
   const i = await sv.init();
-  cfg = i.cfg; platform = i.platform;
+  cfg = i.cfg; platform = i.platform; appVersion = i.version;
   $('#ver').textContent = 'ShareVision ' + i.version;
   $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
   renderQuality(); renderAudio(); renderUpdate(i.update);
@@ -381,7 +407,12 @@ function renderPads() {
   };
   $('#stop').onclick = () => stopCast(true);
 
-  sv.onTvs(list => { tvs = list; renderTvs(); });
+  sv.onTvs(list => {
+    // TV que voltou com a versão nova: limpa o aviso de atualização.
+    for (const tv of list) { const u = tvUpd[tv.id]; if (u && (u.s === 'reiniciando' || !maisNova(appVersion, tv.ver)) && u.s !== 'erro') delete tvUpd[tv.id]; }
+    tvs = list; renderTvs();
+  });
+  sv.onTvUpdate(u => { tvUpd[u.id] = u; renderTvs(); if (u.s === 'em-dia') setTimeout(() => { delete tvUpd[u.id]; renderTvs(); }, 5000); });
   sv.onSig(m => {
     if (!cast) return;
     if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }

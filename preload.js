@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('sv', {
   installUpdate: () => ipcRenderer.invoke('update:install'),
   open: url => ipcRenderer.send('open', url),
   input: m => ipcRenderer.send('input', m),
+  updateTv: id => ipcRenderer.invoke('tv:update', id),
+  onTvUpdate: on('tvupd'),
   helper: () => ipcRenderer.invoke('helper'),
   restartHelper: () => ipcRenderer.invoke('helper:restart'),
   installDriver: () => ipcRenderer.invoke('vigem:install'),

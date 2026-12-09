@@ -203,6 +203,9 @@ const SV = (() => {
         if (pc && m.c && (m.s == null || m.s === session)) pc.addIceCandidate(m.c).catch(e => log('ice: ' + e.message));
         break;
       case 'bye': stop(false); break;
+      case 'update':
+        if (!updating) { updating = true; A.installUpdate(); }
+        break;
     }
   }
 
@@ -227,12 +230,27 @@ const SV = (() => {
     u.textContent = 'Versão ' + v + ' disponível. Aperte OK pra atualizar.';
     u.classList.remove('hidden');
   }
-  function updateProgress(p) {
+  // Andamento da atualização: mostra na tela e conta pro PC (o app do PC mostra no card da TV).
+  const UPD_TXT = {
+    procurando: () => 'Procurando a versão nova…',
+    baixando: p => 'Baixando a versão ' + (update || 'nova') + '… ' + p + '%',
+    instalando: () => 'Instalando…',
+    confirme: () => 'Confirme a atualização na tela',
+    permissao: () => 'Libere "instalar apps desconhecidos" pro ShareVision e volte aqui',
+    'em-dia': (p, m) => 'Já está na versão mais nova (' + m + ')',
+    erro: (p, m) => 'Não deu pra atualizar: ' + m,
+  };
+  function updateStatus(code, p, m) {
     const u = $('#upd');
-    u.classList.remove('hidden');
-    u.textContent = p >= 100 ? 'Instalando…' : 'Baixando a versão ' + update + '… ' + p + '%';
+    const f = UPD_TXT[code];
+    if (f) { u.textContent = f(p, m); u.classList.remove('hidden'); }
+    if (code === 'permissao') updating = false;
+    if (code === 'erro' || code === 'em-dia') { updating = false; msg(u.textContent, 5000); }
+    try { A.send(JSON.stringify({ t: 'upd', s: code, p, m })); } catch { }
   }
-  function updateFailed(e) { updating = false; msg('Não deu pra atualizar: ' + e, 5000); if (update) updateAvailable(update); }
+  function updateProgress(p) { updateStatus(p >= 100 ? 'instalando' : 'baixando', p, ''); }
+  function updateFailed(e) { updateStatus('erro', 0, e); }
+  function backgrounded() { if (playing || pc) stop(true); }
   function refresh() { refreshInfo(); }
 
   // ---------- controle e mouse ----------
@@ -307,7 +325,7 @@ const SV = (() => {
   // Fora da transmissão, OK instala a atualização.
   document.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.keyCode === 23 || e.keyCode === 66) {
-      if (!playing && update && !updating) { updating = true; updateProgress(0); A.installUpdate(); }
+      if (!playing && update && !updating) { updating = true; A.installUpdate(); }
       e.preventDefault();
     }
   });
@@ -315,5 +333,5 @@ const SV = (() => {
   refreshInfo();
   setInterval(() => { if (!playing) refreshInfo(); }, 5000);
 
-  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, refresh, pad, padConnected, padOff, rk };
+  return { fromPc, pcGone, back, updateAvailable, updateProgress, updateFailed, updateStatus, backgrounded, refresh, pad, padConnected, padOff, rk };
 })();

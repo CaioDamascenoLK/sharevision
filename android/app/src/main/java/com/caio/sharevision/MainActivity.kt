@@ -188,7 +188,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun installUpdate() {
-            Updater.install(this@MainActivity)
+            Updater.installLatest(this@MainActivity)
         }
     }
 
@@ -532,13 +532,16 @@ class MainActivity : Activity() {
         else vib.vibrate(1500)
     }
 
+    override fun onResume() {
+        super.onResume()
+        Updater.resumed(this)
+    }
+
     override fun onStop() {
         super.onStop()
-        // Saiu do app (botão home): avisa o PC e fecha, pra não ficar som tocando escondido.
-        if (!isChangingConfigurations) {
-            Bridge().send("{\"t\":\"stop\"}")
-            main.postDelayed({ if (!isDestroyed) finish() }, 200)
-        }
+        // Saiu do app (home, tela de permissão, instalador): para a transmissão pra não ficar som
+        // tocando escondido, mas continua aberto pra voltar rápido e pro PC ainda achar a TV.
+        if (!isChangingConfigurations) web.evaluateJavascript("SV.backgrounded()", null)
     }
 
     override fun onDestroy() {

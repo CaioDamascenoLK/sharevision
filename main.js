@@ -111,6 +111,42 @@ function connectTv(id) {
   });
 }
 
+// ---------- atualizar o app da TV pelo PC ----------
+// Abre uma conexão só pra isso, pede "update" e repassa o andamento (que a TV manda de volta).
+const updSocks = new Map();
+function updateTv(id) {
+  const tv = tvs.get(id);
+  if (!tv) return false;
+  if (updSocks.has(id)) return true;
+  const s = net.connect({ host: tv.ip, port: tv.port });
+  s.setNoDelay(true);
+  updSocks.set(id, s);
+  let buf = '', resposta = false;
+  const fim = () => { updSocks.delete(id); try { s.destroy(); } catch { } };
+  // Versões antigas da TV (até 0.2.1) não entendem o pedido: nada volta.
+  const t = setTimeout(() => { if (!resposta) { send('tvupd', { id, s: 'antiga' }); fim(); } }, 9000);
+  s.on('connect', () => {
+    s.write(JSON.stringify({ t: 'hello', pc: os.hostname(), ver: app.getVersion() }) + '\n');
+    s.write(JSON.stringify({ t: 'update' }) + '\n');
+  });
+  s.on('data', d => {
+    buf += d.toString('utf8');
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (m.t !== 'upd') continue;
+      resposta = true;
+      send('tvupd', { id, s: m.s, p: m.p, m: m.m });
+      if (m.s === 'erro' || m.s === 'em-dia') { clearTimeout(t); fim(); }
+    }
+  });
+  // A TV fecha a conexão quando o app reinicia pra se atualizar.
+  s.on('close', () => { clearTimeout(t); if (updSocks.get(id) === s) { updSocks.delete(id); if (resposta) send('tvupd', { id, s: 'reiniciando' }); } });
+  s.on('error', () => { clearTimeout(t); send('tvupd', { id, s: 'erro', m: 'não conectou na TV' }); fim(); });
+  return true;
+}
+
 function closeSock() {
   if (!sock) return;
   const s = sock; sock = null; sockTv = null;
@@ -275,6 +311,7 @@ ipcMain.handle('update:check', () => { if (autoUpdater && app.isPackaged) autoUp
 ipcMain.handle('update:install', () => { quitting = true; autoUpdater.quitAndInstall(false, true); });
 ipcMain.on('open', (e, url) => shell.openExternal(url));
 ipcMain.on('input', (e, m) => onInput(m));
+ipcMain.handle('tv:update', (e, id) => updateTv(id));
 ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
 ipcMain.handle('helper:restart', () => { restartHelper(); return true; });
 ipcMain.handle('vigem:install', async () => {
