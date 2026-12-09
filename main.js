@@ -60,7 +60,8 @@ function startFinder() {
     const old = tvs.get(m.id);
     tvs.set(m.id, { id: m.id, name: m.name || 'TV', ip: rinfo.address, port: m.port || PORT_SIG, ver: m.ver || '?',
       busy: !!m.busy, w: m.w, h: m.h, seen: Date.now(), manual: cfg.manualIps.includes(rinfo.address) });
-    if (!old || old.ip !== rinfo.address || old.busy !== !!m.busy || old.name !== m.name) pushTvs();
+    // Qualquer mudança (inclusive a versão do app depois de atualizar) vai pra tela.
+    if (!old || old.ip !== rinfo.address || old.busy !== !!m.busy || old.name !== m.name || old.ver !== (m.ver || '?') || old.w !== m.w || old.h !== m.h) pushTvs();
   });
   udp.bind(0, () => { try { udp.setBroadcast(true); } catch { } find(); });
   setInterval(find, 2000);

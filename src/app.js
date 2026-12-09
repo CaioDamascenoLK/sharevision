@@ -196,6 +196,7 @@ function previaNativa() {
 // ---------- transmitir ----------
 async function castTo(tv) {
   if (cast) await stopCast(true);
+  tv = tvs.find(t => t.id === tv.id) || tv; // dados mais novos da TV (versão, tamanho)
   if (!selSrc) { toast('Escolha uma tela ou janela primeiro.'); return; }
   cast = { tv, phase: 'conectando', userStop: false, linked: false, native: usaNativo(tv) };
   registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')' + (cast.native ? ' no modo nativo' : ''));
