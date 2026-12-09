@@ -9,8 +9,12 @@
 #   B l|r|m 1|0                    aperta/solta botão do mouse
 #   W delta                        rodinha
 #   K vk                           toca uma tecla (ex: 179 = play/pause)
+#   D                              lista as telas como a placa de vídeo vê (OUT adaptador saída nome x1 y1 x2 y2 ... OEND)
+#   VS                             acha a tela virtual (VDD nome ligada largura altura x y | VDD nenhum)
+#   VA nome largura altura hz      liga a tela virtual à direita das outras (VOK | VERR código)
+#   VX nome                        desliga a tela virtual (VOK | VERR código)
 # Respostas: "READY <status do controle>", "R i grande pequeno" (vibração pedida pelo jogo), "ERR ...".
-param([string]$Dll = '', [switch]$Check)
+param([string]$Dll = '', [switch]$Check, [switch]$Telas)
 
 $src = @'
 using System;
@@ -56,6 +60,143 @@ public static class SvHelper {
         else if (b == "m") f = down ? 0x0020u : 0x0040u;
         else f = down ? 0x0002u : 0x0004u;
         Mouse(0, 0, 0, f);
+    }
+
+    // ================= telas =================
+    // Ordem das telas como a placa de vídeo vê (é a ordem que o FFmpeg usa no ddagrab).
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIFactory1 {
+        void _SetPrivateData(); void _SetPrivateDataInterface(); void _GetPrivateData(); void _GetParent();
+        [PreserveSig] int EnumAdapters(uint i, out IntPtr a);
+        void _MakeWindowAssociation(); void _GetWindowAssociation(); void _CreateSwapChain(); void _CreateSoftwareAdapter();
+        [PreserveSig] int EnumAdapters1(uint i, [MarshalAs(UnmanagedType.Interface)] out IDXGIAdapter1 a);
+    }
+    [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIAdapter1 {
+        void _SetPrivateData(); void _SetPrivateDataInterface(); void _GetPrivateData(); void _GetParent();
+        [PreserveSig] int EnumOutputs(uint i, [MarshalAs(UnmanagedType.Interface)] out IDXGIOutput o);
+    }
+    [ComImport, Guid("ae02eedb-c735-4690-8d52-5a8dc20213aa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIOutput {
+        void _SetPrivateData(); void _SetPrivateDataInterface(); void _GetPrivateData(); void _GetParent();
+        [PreserveSig] int GetDesc(out DXGI_OUTPUT_DESC d);
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DXGI_OUTPUT_DESC {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public int Left, Top, Right, Bottom;
+        public int AttachedToDesktop; public int Rotation; public IntPtr Monitor;
+    }
+    [DllImport("dxgi.dll")]
+    static extern int CreateDXGIFactory1([In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IDXGIFactory1 f);
+
+    static void Telas() {
+        try {
+            Guid g = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+            IDXGIFactory1 f;
+            if (CreateDXGIFactory1(ref g, out f) == 0) {
+                for (uint a = 0; a < 16; a++) {
+                    IDXGIAdapter1 ad;
+                    if (f.EnumAdapters1(a, out ad) != 0) break;
+                    for (uint o = 0; o < 16; o++) {
+                        IDXGIOutput op;
+                        if (ad.EnumOutputs(o, out op) != 0) break;
+                        DXGI_OUTPUT_DESC d;
+                        if (op.GetDesc(out d) == 0)
+                            Say("OUT " + a + " " + o + " " + d.DeviceName + " " + d.Left + " " + d.Top + " " + d.Right + " " + d.Bottom);
+                        Marshal.ReleaseComObject(op);
+                    }
+                    Marshal.ReleaseComObject(ad);
+                }
+                Marshal.ReleaseComObject(f);
+            }
+        } catch (Exception e) { Say("ERR telas: " + e.Message); }
+        Say("OEND");
+    }
+
+    // ================= monitor virtual =================
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields;
+        public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+        public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+        public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int ChangeDisplaySettingsEx(string dev, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr lparam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int ChangeDisplaySettingsEx(string dev, IntPtr dm, IntPtr hwnd, uint flags, IntPtr lparam);
+
+    const int DM_POSITION = 0x20, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
+    const uint CDS_UPDATEREGISTRY = 1, CDS_NORESET = 0x10000000;
+
+    static DEVMODE NovoModo() { DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)); return dm; }
+
+    // Acha a tela do Virtual Display Driver: "VDD \\.\DISPLAYn ligado largura altura x y" ou "VDD nenhum".
+    static void Virtual() {
+        DISPLAY_DEVICE d = new DISPLAY_DEVICE(); d.cb = Marshal.SizeOf(d);
+        for (uint i = 0; EnumDisplayDevices(null, i, ref d, 0); i++) {
+            string s = (d.DeviceString + " " + d.DeviceID).ToLowerInvariant();
+            if (s.Contains("mttvdd") || s.Contains("virtual display driver") || s.Contains("vdd by mtt")) {
+                bool ligado = (d.StateFlags & 1) != 0;
+                DEVMODE dm = NovoModo();
+                if (ligado && EnumDisplaySettings(d.DeviceName, -1, ref dm))
+                    Say("VDD " + d.DeviceName + " 1 " + dm.dmPelsWidth + " " + dm.dmPelsHeight + " " + dm.dmPositionX + " " + dm.dmPositionY);
+                else Say("VDD " + d.DeviceName + " 0 0 0 0 0");
+                return;
+            }
+            d.cb = Marshal.SizeOf(d);
+        }
+        Say("VDD nenhum");
+    }
+
+    // Liga a tela virtual na resolução pedida, à direita de todas as outras.
+    static void Ligar(string nome, int w, int h, int hz) {
+        int direita = 0;
+        DISPLAY_DEVICE d = new DISPLAY_DEVICE(); d.cb = Marshal.SizeOf(d);
+        for (uint i = 0; EnumDisplayDevices(null, i, ref d, 0); i++) {
+            if ((d.StateFlags & 1) != 0 && d.DeviceName != nome) {
+                DEVMODE m = NovoModo();
+                if (EnumDisplaySettings(d.DeviceName, -1, ref m)) direita = Math.Max(direita, m.dmPositionX + m.dmPelsWidth);
+            }
+            d.cb = Marshal.SizeOf(d);
+        }
+        int[][] tentativas = new int[][] { new int[] { w, h, hz }, new int[] { w, h, 0 }, new int[] { 1920, 1080, 60 }, new int[] { 1920, 1080, 0 } };
+        int r = -99;
+        foreach (int[] t in tentativas) {
+            DEVMODE dm = NovoModo();
+            dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | (t[2] > 0 ? DM_DISPLAYFREQUENCY : 0);
+            dm.dmPositionX = direita; dm.dmPositionY = 0;
+            dm.dmPelsWidth = t[0]; dm.dmPelsHeight = t[1]; dm.dmDisplayFrequency = t[2];
+            r = ChangeDisplaySettingsEx(nome, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+            if (r == 0) { r = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); if (r == 0) { Say("VOK " + t[0] + " " + t[1]); return; } }
+        }
+        Say("VERR " + r);
+    }
+
+    // Desliga a tela virtual (as janelas voltam pros monitores de verdade).
+    static void Desligar(string nome) {
+        DEVMODE dm = NovoModo();
+        dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+        int r = ChangeDisplaySettingsEx(nome, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+        if (r == 0) r = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+        Say(r == 0 ? "VOK" : "VERR " + r);
     }
 
     public static string PadStatus = "sem-dll";
@@ -133,6 +274,10 @@ public static class SvHelper {
                     case "B": Btn(p[1], p[2] == "1"); break;
                     case "W": Mouse(0, 0, (uint)int.Parse(p[1]), 0x0800); break;
                     case "K": Key(ushort.Parse(p[1])); break;
+                    case "D": Telas(); break;
+                    case "VS": Virtual(); break;
+                    case "VA": Ligar(p[1], int.Parse(p[2]), int.Parse(p[3]), int.Parse(p[4])); break;
+                    case "VX": Desligar(p[1]); break;
                     case "Q": return;
                 }
             } catch (Exception e) {
@@ -166,6 +311,12 @@ if (-not $vigem) { Add-Type -TypeDefinition $src }
 
 if ($Check) {
     [Console]::Out.WriteLine('CHECK vigem=' + $vigem)
+    exit 0
+}
+if ($Telas) {
+    # (teste do CI) lista as telas e a tela virtual e sai
+    $m = [SvHelper].GetMethod('Telas', [Reflection.BindingFlags]'NonPublic,Static'); $m.Invoke($null, $null)
+    $m = [SvHelper].GetMethod('Virtual', [Reflection.BindingFlags]'NonPublic,Static'); $m.Invoke($null, $null)
     exit 0
 }
 [SvHelper]::Run()

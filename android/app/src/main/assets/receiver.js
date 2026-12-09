@@ -269,6 +269,7 @@ const SV = (() => {
         if (pc && m.c && (m.s == null || m.s === session)) pc.addIceCandidate(m.c).catch(e => log('ice: ' + e.message));
         break;
       case 'bye': stop(false); break;
+      case 'prep': prep(m); break;
       case 'update':
         if (!updating) { updating = true; A.installUpdate(); }
         break;
@@ -316,6 +317,19 @@ const SV = (() => {
   }
   function updateProgress(p) { updateStatus(p >= 100 ? 'instalando' : 'baixando', p, ''); }
   function updateFailed(e) { updateStatus('erro', 0, e); }
+  // ---------- preparação do FFmpeg no PC (tela de carregamento) ----------
+  function prep(m) {
+    const box = $('#prep');
+    if (m.etapa === 'pronto' || m.etapa === 'erro') { box.classList.add('hidden'); if (m.etapa === 'erro') msg('O PC não conseguiu baixar o motor de vídeo: ' + (m.m || ''), 6000); return; }
+    box.classList.remove('hidden');
+    setReady('Preparando…', true);
+    if (m.etapa === 'baixando') {
+      $('#prepTxt').textContent = 'Baixando o motor de vídeo no PC… ' + (m.p || 0) + '%';
+      $('#prepBar').style.width = (m.p || 0) + '%';
+    } else if (m.etapa === 'extraindo') { $('#prepTxt').textContent = 'Instalando o motor de vídeo no PC…'; $('#prepBar').style.width = '100%'; }
+    else { $('#prepTxt').textContent = 'Preparando o motor de vídeo no PC…'; $('#prepBar').style.width = '3%'; }
+  }
+
   // ---------- vídeo nativo (o Kotlin desenha por baixo da página) ----------
   let nativeOn = false, nst = null;
   function nativeVideo(on) {
@@ -324,6 +338,7 @@ const SV = (() => {
     document.documentElement.style.background = on ? 'transparent' : '';
     if (on) {
       playing = true;
+      $('#prep').classList.add('hidden');
       $('#idle').classList.add('hidden');
       if (overlayOn) $('#overlay').classList.remove('hidden');
       msg('Modo Jogo nativo' + (pcName ? ' · ' + pcName : ''));

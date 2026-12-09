@@ -96,25 +96,46 @@ function encoders(q) {
 }
 
 function ffmpegArgs(enc, o) {
-  let input;
-  if (o.input) input = o.input;
-  else if (enc.cap === 'gdi') input = ['-f', 'gdigrab', '-framerate', String(o.q.fps), '-draw_mouse', '1', '-i', 'desktop'];
-  else input = ['-f', 'lavfi', '-i', `ddagrab=output_idx=${o.idx}:framerate=${o.q.fps}:draw_mouse=1`];
-  const a = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', 'nobuffer', ...input];
   const precisaReduzir = o.screenH && o.q.h && o.q.h < o.screenH;
+  const f = [];
   if (enc.down || precisaReduzir) {
     // Quadro da placa (dda) precisa descer pra memória antes de filtro de software.
-    const f = enc.cap === 'dda' && !o.input ? ['hwdownload', 'format=bgra'] : [];
+    if (enc.cap === 'dda' && !o.input) f.push('hwdownload', 'format=bgra');
     if (precisaReduzir) f.push(`scale=-2:${o.q.h}:flags=fast_bilinear`);
     if (enc.down) f.push('format=' + enc.down);
-    a.push('-vf', f.join(','));
+  }
+  const a = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', 'nobuffer'];
+  const dda = `ddagrab=output_idx=${o.idx}:framerate=${o.q.fps}:draw_mouse=1`;
+  if (o.input) { a.push(...o.input); if (f.length) a.push('-vf', f.join(',')); }
+  else if (enc.cap === 'gdi') { a.push('-f', 'gdigrab', '-framerate', String(o.q.fps), '-draw_mouse', '1', '-i', 'desktop'); if (f.length) a.push('-vf', f.join(',')); }
+  else if (o.adapter > 0) {
+    // Tela ligada em outra placa de vídeo (ou o monitor virtual): a captura roda naquela placa.
+    a.push('-init_hw_device', `d3d11va=dd:${o.adapter}`, '-filter_hw_device', 'dd', '-filter_complex', [dda, ...f].join(',') + '[v]', '-map', '[v]');
+  } else {
+    a.push('-f', 'lavfi', '-i', dda);
+    if (f.length) a.push('-vf', f.join(','));
   }
   a.push(...enc.args, '-an', '-flush_packets', '1', '-f', 'flv', '-flvflags', 'no_duration_filesize', 'pipe:1');
   return a;
 }
 
 // ---------- baixar o FFmpeg (uma vez) ----------
-async function ensureFfmpeg(userData, onProgress) {
+// Um download só por vez: quem chegar depois (ex.: clicou em Transmitir no meio do download em
+// segundo plano) espera o mesmo e recebe o mesmo andamento.
+let baixando = null;
+const ouvintes = new Set();
+function ensureFfmpeg(userData, onProgress) {
+  const exe = path.join(userData, 'ffmpeg', 'ffmpeg.exe');
+  if (fs.existsSync(exe)) return Promise.resolve(exe);
+  if (onProgress) ouvintes.add(onProgress);
+  if (!baixando) {
+    baixando = baixarFfmpeg(userData, p => { for (const f of ouvintes) { try { f(p); } catch { } } })
+      .finally(() => { baixando = null; ouvintes.clear(); });
+  }
+  return baixando;
+}
+
+async function baixarFfmpeg(userData, onProgress) {
   const dir = path.join(userData, 'ffmpeg');
   const exe = path.join(dir, 'ffmpeg.exe');
   if (fs.existsSync(exe)) return exe;
@@ -214,7 +235,7 @@ class NativeStream extends EventEmitter {
     lista = lista || (this.encoderOk ? [todos.find(e => e.id === this.encoderOk), ...todos.filter(e => e.id !== this.encoderOk)] : todos);
     const enc = lista[0];
     if (!enc) { this.emit('state', { s: 'erro', m: 'nenhum jeito de capturar funcionou (veja o Registro)' }); return; }
-    const args = ffmpegArgs(enc, { idx: this.opts.idx, q, screenH: this.opts.screenH, input: this.opts.input });
+    const args = ffmpegArgs(enc, { idx: this.opts.idx, adapter: this.opts.adapter || 0, q, screenH: this.opts.screenH, input: this.opts.input });
     this.emit('log', 'vídeo nativo: ' + enc.nome + ', ' + (q.h || 'resolução da tela') + 'p ' + q.fps + ' fps, ' + (q.br / 1e6).toFixed(0) + ' Mbps');
     const ff = spawn(this.exe, args, { windowsHide: true });
     this.ff = ff;
@@ -349,4 +370,4 @@ class NativeStream extends EventEmitter {
   }
 }
 
-module.exports = { NativeStream, FlvFrames, ffmpegArgs, encoders, PORT_VIDEO };
+module.exports = { NativeStream, FlvFrames, ffmpegArgs, encoders, ensureFfmpeg, PORT_VIDEO };

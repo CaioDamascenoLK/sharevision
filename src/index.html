@@ -14,6 +14,11 @@
     <div id="update" class="update hidden"></div>
   </header>
 
+  <div id="prep" class="prep hidden">
+    <div class="prep-txt"><b>Preparando o motor de vídeo</b> <span id="prepTxt"></span></div>
+    <div class="bar"><i id="prepBar"></i></div>
+  </div>
+
   <main>
     <section class="col-tvs">
       <div class="card">
@@ -42,8 +47,21 @@
 
     <section class="col-src">
       <div class="card">
-        <div class="card-head"><h2>Qual tela mostrar</h2><button id="refreshSrc" class="ghost small" title="Atualizar">↻</button></div>
+        <div class="card-head"><h2>O que a TV mostra</h2><button id="refreshSrc" class="ghost small" title="Atualizar">↻</button></div>
+        <div id="modo" class="seg modo">
+          <button data-v="espelhar">Espelhar uma tela</button>
+          <button data-v="estender">Segundo monitor</button>
+        </div>
         <div id="sources" class="sources"></div>
+        <div id="vddBox" class="vdd hidden">
+          <div class="vdd-art"><div class="m1">PC</div><div class="m2">TV</div></div>
+          <div class="vdd-info">
+            <div id="vddTxt">Verificando o monitor virtual…</div>
+            <div id="vddAcoes" class="vdd-acoes"></div>
+            <p class="hint">A TV vira uma tela a mais do Windows, à direita do seu monitor: arraste janelas pra ela.
+              Quando parar de transmitir, a tela extra some e as janelas voltam pro monitor.</p>
+          </div>
+        </div>
       </div>
 
       <div class="card">

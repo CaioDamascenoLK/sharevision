@@ -168,8 +168,8 @@ async function ligarNativo() {
   const c = cast;
   if (!c) return;
   try {
-    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality });
-    if (r) registro('tela ' + (r.idx + 1) + ' (' + r.screenH + 'p), qualidade ' + cfg.quality);
+    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality, modo: cfg.modo || 'espelhar' });
+    if (r) registro((r.modo === 'estender' ? 'segundo monitor' : 'tela ' + (r.idx + 1)) + ' (' + r.screenH + 'p, placa ' + r.adapter + ', saída ' + r.idx + '), qualidade ' + cfg.quality);
   } catch (e) { registro('vídeo: ' + e.message); toast(e.message); }
 }
 
@@ -178,7 +178,7 @@ async function castTo(tv) {
   tv = tvs.find(t => t.id === tv.id) || tv; // dados mais novos da TV (versão, tamanho)
   if (platform !== 'win32') { toast('O ShareVision transmite só a partir do Windows.'); return; }
   if (maisNova('0.4.0', tv.ver)) { toast('Atualize o app desta TV primeiro (botão "Atualizar a TV" no card dela).'); return; }
-  if (!selSrc) { toast('Escolha uma tela primeiro.'); return; }
+  if (!selSrc && (cfg.modo || 'espelhar') === 'espelhar') { toast('Escolha uma tela primeiro.'); return; }
   cast = { tv, phase: 'conectando', userStop: false, linked: false };
   registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')');
   renderTvs();
@@ -316,6 +316,61 @@ function renderUpdate(u) {
   }
 }
 
+// ---------- espelhar ou segundo monitor ----------
+let vddEstado = null;
+function renderModo() {
+  const m = cfg.modo || 'espelhar';
+  document.querySelectorAll('#modo button').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === m);
+    b.onclick = async () => {
+      if (b.dataset.v === m) return;
+      cfg = await sv.setCfg({ modo: b.dataset.v }); renderModo();
+      if (cast && cast.phase !== 'conectando') ligarNativo();
+    };
+  });
+  $('#sources').classList.toggle('hidden', m !== 'espelhar');
+  $('#vddBox').classList.toggle('hidden', m !== 'estender');
+  if (m === 'estender') checarVdd();
+}
+async function checarVdd() {
+  try { vddEstado = await sv.vddInfo(); } catch { vddEstado = null; }
+  renderVdd();
+}
+function renderVdd(ev) {
+  const txt = $('#vddTxt'), acoes = $('#vddAcoes');
+  txt.className = ''; acoes.innerHTML = '';
+  if (ev && ev.etapa === 'baixando') { txt.textContent = 'Baixando o monitor virtual…'; return; }
+  if (ev && ev.etapa === 'instalando') { txt.textContent = 'Instalando… aceite a pergunta de administrador do Windows.'; return; }
+  if (ev && ev.etapa === 'erro') { txt.className = 'bad'; txt.textContent = 'Não deu pra instalar: ' + ev.m; }
+  const e = vddEstado || {};
+  if (platform !== 'win32') { txt.textContent = 'O segundo monitor só existe no Windows.'; return; }
+  if (e.instalado) {
+    if (!ev || ev.etapa !== 'erro') { txt.className = 'ok'; txt.textContent = 'Monitor virtual pronto. É só transmitir.'; }
+    return;
+  }
+  if (!ev || ev.etapa !== 'erro') { txt.className = 'bad'; txt.textContent = 'Falta instalar o monitor virtual (uma vez só, pede administrador).'; }
+  const b = el('button', 'primary small', 'Instalar monitor virtual');
+  b.onclick = () => { renderVdd({ etapa: 'baixando' }); sv.vddInstall(); };
+  acoes.appendChild(b);
+  const l = el('button', 'ghost small', 'O que é isso?');
+  l.onclick = () => sv.open('https://github.com/VirtualDrivers/Virtual-Display-Driver');
+  acoes.appendChild(l);
+}
+
+// ---------- preparação do FFmpeg (só na primeira vez) ----------
+function renderPrep(p) {
+  const box = $('#prep');
+  box.classList.remove('err');
+  if (!p || p.etapa === 'pronto') { if (!box.classList.contains('hidden')) { $('#prepTxt').textContent = '· pronto!'; $('#prepBar').style.width = '100%'; setTimeout(() => box.classList.add('hidden'), 1500); } return; }
+  box.classList.remove('hidden');
+  if (p.etapa === 'baixando') {
+    $('#prepTxt').textContent = '· baixando o FFmpeg (~' + (p.mb || 100) + ' MB). Só acontece na primeira vez. ' + (p.p || 0) + '%';
+    $('#prepBar').style.width = (p.p || 0) + '%';
+  } else if (p.etapa === 'extraindo') { $('#prepTxt').textContent = '· instalando…'; $('#prepBar').style.width = '100%'; }
+  else if (p.etapa === 'erro') { box.classList.add('err'); $('#prepTxt').textContent = '· não deu pra baixar o FFmpeg (' + (p.m || 'erro') + '). Tento de novo em 1 minuto.'; }
+  else { $('#prepTxt').textContent = '· procurando a versão certa…'; $('#prepBar').style.width = '2%'; }
+}
+
 // ---------- controles ----------
 function renderHelper() {
   const box = $('#padStatus');
@@ -370,7 +425,7 @@ function renderPads() {
   cfg = i.cfg; platform = i.testNative ? 'win32' : i.platform; appVersion = i.version;
   $('#ver').textContent = 'ShareVision ' + i.version;
   $('#repo').onclick = e => { e.preventDefault(); sv.open('https://github.com/CaioDamascenoLK/sharevision'); };
-  renderQuality(); renderAudio(); renderUpdate(i.update);
+  renderQuality(); renderAudio(); renderUpdate(i.update); renderModo();
   $('#rumble').checked = cfg.rumble !== false;
   $('#rumble').onchange = async e => { cfg = await sv.setCfg({ rumble: e.target.checked }); };
   $('#autoReconnect').checked = cfg.autoReconnect;
@@ -405,6 +460,21 @@ function renderPads() {
   sv.onStopRequest(() => stopCast(true));
   sv.onUpdate(renderUpdate);
   sv.onMainLog(m => registro(m));
+  sv.onPrep(renderPrep);
+  sv.onVdd(async ev => {
+    if (ev.etapa === 'pronto') { await checarVdd(); toast('Monitor virtual instalado!'); registro('monitor virtual instalado'); return; }
+    if (ev.etapa === 'erro') { registro('monitor virtual: ' + ev.m); await checarVdd(); }
+    renderVdd(ev);
+  });
+  // sharevision://transmitir | parar | alternar (botão do DeckFriend, atalho...)
+  sv.onLink(l => {
+    const tv = tvs.find(t => t.id === l.tvId);
+    registro('link: ' + l.acao + (tv ? ' (' + tv.name + ')' : ''));
+    if (l.acao === 'parar' || (l.acao === 'alternar' && cast)) { if (cast) stopCast(true); return; }
+    if (!tv) { toast(l.tvNome ? 'Não achei a TV "' + l.tvNome + '" na rede.' : 'Nenhuma TV encontrada pra transmitir.'); return; }
+    if (cast && cast.tv.id === tv.id) return;
+    castTo(tv);
+  });
   sv.onNative(ev => {
     if (!cast) return;
     if (ev.kind === 'log') registro(ev.m);

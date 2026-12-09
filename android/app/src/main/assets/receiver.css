@@ -39,3 +39,8 @@ h1 b { background: linear-gradient(135deg, #7c5cff, #22d3ee); -webkit-background
 /* Modo nativo: a página fica transparente e o vídeo do Android aparece por baixo. */
 body.native, html:has(body.native) { background: transparent !important; }
 body.native #v { display: none; }
+.prep { width: 70vh; margin: 0 0 3vh; text-align: center; }
+#prepTxt { font-size: 2.8vh; margin-bottom: 1.6vh; }
+.prep .bar { height: 1.2vh; border-radius: 99px; background: #ffffff14; overflow: hidden; }
+.prep .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7c5cff, #22d3ee); transition: width .4s; }
+.prep-sub { font-size: 1.9vh; color: #8b91a6; margin-top: 1.4vh; }

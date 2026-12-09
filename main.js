@@ -13,7 +13,7 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { NativeStream } = require('./native');
+const { NativeStream, ensureFfmpeg } = require('./native');
 let autoUpdater = null;
 try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* rodando sem o pacote */ }
 
@@ -170,29 +170,170 @@ const NQ = {
   leve: { fps: 30, br: 6e6, h: 720 },
   maximo: { fps: 60, br: 35e6, h: 2160 },
 };
+// Andamento da preparação do FFmpeg: vai pra janela e pra TV (que mostra uma tela de carregamento).
+function avisarPreparo(p) {
+  send('prep', p);
+  if (sock) { try { sock.write(JSON.stringify({ t: 'prep', ...p }) + '\n'); } catch { } }
+}
+// Na primeira vez que o app abre, já baixa o FFmpeg em segundo plano: quando a pessoa clicar em
+// Transmitir, ele (quase sempre) já está pronto.
+function prepararFfmpeg() {
+  if (process.platform !== 'win32') return;
+  ensureFfmpeg(app.getPath('userData'), p => avisarPreparo({ etapa: p.s, p: p.p, mb: p.mb }))
+    .then(() => avisarPreparo({ etapa: 'pronto' }))
+    .catch(e => { avisarPreparo({ etapa: 'erro', m: e.message }); setTimeout(prepararFfmpeg, 60000); });
+}
+
 function getNativo() {
   if (nativo) return nativo;
   nativo = new NativeStream(app.getPath('userData'));
-  nativo.on('state', st => send('native', { kind: 'state', ...st }));
+  nativo.on('state', st => {
+    if (st.s === 'ffmpeg') avisarPreparo({ etapa: st.etapa, p: st.p, mb: st.mb });
+    send('native', { kind: 'state', ...st });
+  });
   nativo.on('stats', st => send('native', { kind: 'stats', ...st }));
   nativo.on('log', m => send('native', { kind: 'log', m }));
   return nativo;
 }
+// Telas como a placa de vídeo vê: [{a, o, nome, x, y, x2, y2}]
+async function telasDxgi() {
+  const r = await helperAsk('D', /^OEND/);
+  return (r || []).filter(l => l.startsWith('OUT ')).map(l => {
+    const p = l.split(' ');
+    return { a: +p[1], o: +p[2], nome: p[3], x: +p[4], y: +p[5], x2: +p[6], y2: +p[7] };
+  });
+}
+
+// ---------- monitor virtual (modo "segundo monitor") ----------
+const VDD_PIPE = '\\\\.\\pipe\\MTTVirtualDisplayPipe';
+function vddPipe(cmd, espera = 1200) {
+  return new Promise(resolve => {
+    let out = Buffer.alloc(0), ok = false;
+    const c = net.connect(VDD_PIPE);
+    const fim = () => { try { c.destroy(); } catch { } resolve(ok ? out : null); };
+    c.on('connect', () => { ok = true; c.write(Buffer.from(cmd, 'utf16le')); setTimeout(fim, espera); });
+    c.on('data', d => { out = Buffer.concat([out, d]); });
+    c.on('error', () => fim());
+  });
+}
+async function vddVivo() {
+  const r = await vddPipe('PING', 800);
+  if (!r) return false;
+  return r.toString('utf8').includes('PONG') || r.toString('utf16le').includes('PONG');
+}
+async function vddTela() {
+  const r = await helperAsk('VS', /^VDD /);
+  const l = (r || [])[0];
+  if (!l || l === 'VDD nenhum') return null;
+  const p = l.split(' ');
+  return { nome: p[1], ligada: p[2] === '1', w: +p[3], h: +p[4], x: +p[5], y: +p[6] };
+}
+async function vddInfo() {
+  if (process.platform !== 'win32') return { ok: false, motivo: 'so-windows' };
+  const tela = await vddTela();
+  const vivo = await vddVivo();
+  return { ok: !!tela || vivo, instalado: !!tela || vivo, tela, vivo };
+}
+// Se o app fechou (ou travou) com a tela virtual ligada, desliga quando abrir de novo.
+async function desligarTelaVirtualEsquecida() {
+  if (!cfg.vddLigada || nativo && nativo.active) return;
+  const nome = cfg.vddLigada; cfg.vddLigada = null; saveCfg();
+  await helperAsk('VX ' + nome, /^V(OK|ERR)/);
+}
+async function ligarTelaVirtual(w, h) {
+  let tela = await vddTela();
+  if (!tela) {
+    // Driver instalado mas sem monitor: pede um.
+    if (!(await vddVivo())) throw new Error('o monitor virtual não está instalado (botão "Instalar monitor virtual")');
+    await vddPipe('SETDISPLAYCOUNT 1', 300);
+    for (let i = 0; i < 10 && !tela; i++) { await new Promise(r => setTimeout(r, 800)); tela = await vddTela(); }
+    if (!tela) throw new Error('o driver não criou o monitor virtual');
+  }
+  const r = (await helperAsk(`VA ${tela.nome} ${w} ${h} 60`, /^V(OK|ERR)/, 8000) || [])[0] || 'VERR sem resposta';
+  if (!r.startsWith('VOK')) throw new Error('o Windows não ligou o monitor virtual (' + r + ')');
+  cfg.vddLigada = tela.nome; saveCfg();
+  return tela.nome;
+}
+async function desligarTelaVirtual() {
+  if (!cfg.vddLigada) return;
+  const nome = cfg.vddLigada; cfg.vddLigada = null; saveCfg();
+  await helperAsk('VX ' + nome, /^V(OK|ERR)/);
+}
+
+// Instala o driver: baixa o pacote oficial e roda o instalador como administrador.
+let vddInstalando = false;
+async function instalarVdd() {
+  if (vddInstalando) return;
+  vddInstalando = true;
+  const avisar = (etapa, m) => send('vdd', { etapa, m });
+  try {
+    avisar('baixando');
+    const rel = await (await fetch('https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest', { headers: { 'User-Agent': 'ShareVision' } })).json();
+    const arm = process.arch === 'arm64';
+    const a = (rel.assets || []).find(x => new RegExp((arm ? 'arm64' : 'x64') + '.*driver.*only.*\\.zip$', 'i').test(x.name));
+    if (!a) throw new Error('não achei o pacote do driver nas Releases do projeto');
+    const dir = path.join(app.getPath('userData'), 'vdd');
+    fs.mkdirSync(dir, { recursive: true });
+    const zip = path.join(dir, 'driver.zip');
+    const res = await fetch(a.browser_download_url, { headers: { 'User-Agent': 'ShareVision' } });
+    if (!res.ok) throw new Error('download falhou (' + res.status + ')');
+    fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
+    // O PowerShell não lê de dentro do app empacotado: copia o instalador e a configuração pra fora.
+    const ps1 = path.join(dir, 'instalar.ps1'), xml = path.join(dir, 'vdd_settings.xml'), log = path.join(dir, 'instalar.log');
+    fs.writeFileSync(ps1, '\ufeff' + fs.readFileSync(path.join(__dirname, 'src/vdd/instalar.ps1'), 'utf8'));
+    fs.writeFileSync(xml, fs.readFileSync(path.join(__dirname, 'src/vdd/vdd_settings.xml')));
+    try { fs.unlinkSync(log); } catch { }
+    avisar('instalando');
+    const q = s => "'" + s.replace(/'/g, "''") + "'";
+    const cmd = `$p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',${q(ps1)},'-Zip',${q(zip)},'-Xml',${q(xml)},'-Log',${q(log)}); exit $p.ExitCode`;
+    const code = await new Promise(r => { const ch = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true }); ch.on('exit', r); ch.on('error', () => r(-1)); });
+    const relato = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').replace(/^\ufeff/, '').trim().split(/\r?\n/) : [];
+    relato.forEach(l => mainLog('instalar monitor virtual: ' + l));
+    if (code !== 0 || !relato.some(l => l.startsWith('FIM OK'))) {
+      const err = (relato.find(l => l.startsWith('FIM ERRO')) || '').replace('FIM ERRO ', '') || (code === 1 && !relato.length ? 'a permissão de administrador foi negada' : 'código ' + code);
+      throw new Error(err);
+    }
+    // Espera o driver subir.
+    for (let i = 0; i < 15; i++) { if (await vddVivo() || await vddTela()) break; await new Promise(r => setTimeout(r, 1000)); }
+    const tela = await vddTela();
+    // Recém-instalado, o Windows liga o monitor virtual sozinho: desliga até a hora de transmitir.
+    if (tela && tela.ligada) await helperAsk('VX ' + tela.nome, /^V(OK|ERR)/);
+    avisar('pronto');
+  } catch (e) {
+    avisar('erro', e.message);
+  } finally { vddInstalando = false; }
+}
+
 async function startNativo(o) {
   const tv = tvs.get(sockTv);
   if (!tv) throw new Error('sem conexão com a TV');
-  // Qual monitor: a posição da tela escolhida entre as telas (o FFmpeg conta igual ao Windows).
-  const telas = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
-  let idx = Math.max(0, telas.findIndex(t => t.id === o.sourceId));
-  if (!o.sourceId || !o.sourceId.startsWith('screen:')) idx = 0; // janela: usa a tela principal
-  const src = telas[idx];
-  const disp = screen.getAllDisplays().find(d => src && String(d.id) === String(src.display_id)) || screen.getPrimaryDisplay();
-  const screenH = Math.round(disp.size.height * disp.scaleFactor);
   const q = { ...(NQ[o.quality] || NQ.jogo) };
+  const lista = await telasDxgi();
+  let idx = 0, adapter = 0, screenH;
+  if (o.modo === 'estender') {
+    // Segundo monitor: liga a tela virtual no tamanho da TV (16:9) e transmite ela.
+    const h = Math.min(q.h, 2160), w = Math.round(h * 16 / 9);
+    const nome = await ligarTelaVirtual(w, h);
+    let t = null;
+    for (let i = 0; i < 8 && !t; i++) { await new Promise(r => setTimeout(r, 500)); t = (await telasDxgi()).find(x => x.nome === nome); }
+    if (!t) throw new Error('a placa de vídeo não mostrou o monitor virtual');
+    idx = t.o; adapter = t.a; screenH = t.y2 - t.y;
+  } else {
+    await desligarTelaVirtual();
+    // Espelhar: acha a tela escolhida pela posição dela na área de trabalho.
+    const telas = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
+    const src = telas.find(t => t.id === o.sourceId) || telas[0];
+    const disp = screen.getAllDisplays().find(d => src && String(d.id) === String(src.display_id)) || screen.getPrimaryDisplay();
+    screenH = Math.round(disp.size.height * disp.scaleFactor);
+    const pt = screen.dipToScreenPoint ? screen.dipToScreenPoint({ x: disp.bounds.x, y: disp.bounds.y }) : { x: disp.bounds.x, y: disp.bounds.y };
+    const t = lista.find(x => Math.abs(x.x - pt.x) <= 2 && Math.abs(x.y - pt.y) <= 2);
+    if (t) { idx = t.o; adapter = t.a; screenH = t.y2 - t.y; }
+    else idx = Math.max(0, telas.findIndex(x => x.id === (src && src.id)));
+  }
   q.h = Math.min(q.h, screenH, Math.min(tv.w || 9999, tv.h || 9999));
   const teste = process.env.SV_TEST_NATIVE ? { ffmpeg: 'ffmpeg', only: ['x264'], input: ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60'] } : {};
-  await getNativo().start({ ip: tv.ip, idx, q, screenH, ...teste });
-  return { idx, screenH };
+  await getNativo().start({ ip: tv.ip, idx, adapter, q, screenH, ...teste });
+  return { idx, adapter, screenH, modo: o.modo || 'espelhar' };
 }
 
 function closeSock() {
@@ -249,7 +390,8 @@ function startHelper() {
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); }
+      if (helperQ && /^(OUT |OEND|VDD |VOK|VERR)/.test(l)) { helperQ.linhas.push(l); if (helperQ.fim.test(l)) helperQ.done(); continue; }
+      if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); desligarTelaVirtualEsquecida(); }
       else if (l.startsWith('PAD+ ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' ligado no Windows');
       else if (l.startsWith('PAD- ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' desligado no Windows');
       else if (l.startsWith('ERR ')) mainLog('ajudante: ' + l.slice(4));
@@ -270,6 +412,20 @@ function restartHelper() {
   if (helper) { const h = helper; helper = null; try { h.stdin.write('Q\n'); } catch { } setTimeout(() => h.kill(), 500); }
   helperStatus = 'iniciando'; pushHelper();
   setTimeout(startHelper, 700);
+}
+
+// Pergunta algo pro ajudante e espera as linhas da resposta (uma pergunta por vez).
+let helperQ = null, helperFila = Promise.resolve();
+function helperAsk(cmd, fim, timeout = 5000) {
+  const run = () => new Promise(resolve => {
+    if (!helper) return resolve(null);
+    const linhas = [];
+    const t = setTimeout(() => { helperQ = null; resolve(null); }, timeout);
+    helperQ = { fim, linhas, done: () => { clearTimeout(t); helperQ = null; resolve(linhas); } };
+    helperSend(cmd);
+  });
+  helperFila = helperFila.then(run, run);
+  return helperFila;
 }
 
 function helperSend(line) { if (process.env.SV_LOG_INPUT) console.log('INPUT ' + line); if (helper) { try { helper.stdin.write(line + '\n'); } catch { } } }
@@ -336,7 +492,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
   win.loadFile(path.join(__dirname, 'src/index.html'));
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!lerLink(process.argv)) win.show(); });
   win.on('close', e => { if (!quitting) { e.preventDefault(); win.hide(); } });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
@@ -383,7 +539,9 @@ ipcMain.on('input', (e, m) => onInput(m));
 ipcMain.handle('tv:update', (e, id) => updateTv(id));
 ipcMain.handle('native:start', (e, o) => startNativo(o));
 ipcMain.on('audio', (e, buf) => { if (nativo) nativo.sendAudio(Buffer.from(buf)); });
-ipcMain.handle('native:stop', () => { if (nativo) nativo.stop(); return true; });
+ipcMain.handle('native:stop', async () => { if (nativo) nativo.stop(); await desligarTelaVirtual(); return true; });
+ipcMain.handle('vdd:info', () => vddInfo());
+ipcMain.handle('vdd:install', () => { instalarVdd(); return true; });
 ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
 ipcMain.handle('helper:restart', () => { restartHelper(); return true; });
 ipcMain.handle('vigem:install', async () => {
@@ -393,10 +551,43 @@ ipcMain.handle('vigem:install', async () => {
   return !err;
 });
 
+// ---------- links sharevision:// (DeckFriend, atalhos, scripts) ----------
+// sharevision://alternar  sharevision://transmitir  sharevision://parar  (opcional: ?tv=Nome da TV)
+function lerLink(argv) {
+  const url = (argv || []).find(a => /^sharevision:\/\//i.test(a));
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const acao = (u.hostname || u.pathname.replace(/\//g, '')).toLowerCase();
+    if (!['alternar', 'transmitir', 'parar', 'abrir'].includes(acao)) return null;
+    return { acao, tv: u.searchParams.get('tv') || null };
+  } catch { return null; }
+}
+let linkPendente = null;
+function executarLink(cmd) {
+  if (!cmd) return;
+  if (cmd.acao === 'abrir') { showWin(); return; }
+  // Qual TV: a pedida pelo nome, senão a última usada, senão a única da rede.
+  const lista = [...tvs.values()];
+  const tv = (cmd.tv && lista.find(t => t.name.toLowerCase() === cmd.tv.toLowerCase()))
+    || lista.find(t => t.id === cfg.lastTv) || (lista.length === 1 ? lista[0] : null);
+  if (!win || win.webContents.isLoading() || (!tv && cmd.acao !== 'parar' && Date.now() - inicio < 8000)) {
+    // App acabou de abrir: espera a janela e as TVs aparecerem.
+    linkPendente = cmd;
+    setTimeout(() => { if (linkPendente === cmd) { linkPendente = null; executarLink(cmd); } }, 800);
+    return;
+  }
+  send('link', { acao: cmd.acao, tvId: tv ? tv.id : null, tvNome: cmd.tv });
+}
+const inicio = Date.now();
+
 // ---------- início ----------
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', showWin);
+  // Abre o ShareVision pra links sharevision:// (o Windows chama o .exe com o link).
+  if (app.isPackaged) app.setAsDefaultProtocolClient('sharevision');
+  else app.setAsDefaultProtocolClient('sharevision', process.execPath, [path.resolve(process.argv[1] || '.')]);
+  app.on('second-instance', (e, argv) => { const cmd = lerLink(argv); if (cmd) executarLink(cmd); else showWin(); });
   app.whenReady().then(() => {
     loadCfg();
     setupCapture();
@@ -408,7 +599,11 @@ else {
     startFinder();
     startHelper();
     setupUpdater();
+    setTimeout(prepararFfmpeg, 3000);
+    // Aberto por um link (ex.: botão do DeckFriend com o app fechado)?
+    const cmd = lerLink(process.argv);
+    if (cmd) executarLink(cmd);
   });
-  app.on('before-quit', () => { quitting = true; if (nativo) nativo.stop(); closeSock(); if (helper) { try { helper.stdin.write('Q\n'); } catch { } setTimeout(() => helper && helper.kill(), 300); } });
+  app.on('before-quit', () => { quitting = true; if (nativo) nativo.stop(); if (cfg.vddLigada) { const n = cfg.vddLigada; cfg.vddLigada = null; saveCfg(); helperSend('VX ' + n); } closeSock(); if (helper) { try { helper.stdin.write('Q\n'); } catch { } setTimeout(() => helper && helper.kill(), 300); } });
   app.on('window-all-closed', () => { });
 }
