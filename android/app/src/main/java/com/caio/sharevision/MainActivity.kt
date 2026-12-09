@@ -407,9 +407,11 @@ class MainActivity : Activity() {
         val dev = event.device
         // Controle de videogame: vira controle de Xbox no PC.
         if (streaming && dev != null && isPadKey(event, dev)) {
+            contar(dev, true)
             padKey(event, dev)
             return true
         }
+        if (streaming && dev != null && !dev.isVirtual && event.action == KeyEvent.ACTION_DOWN) contar(dev, false)
         // Controle remoto da TV durante a transmissão: mouse do PC.
         if (streaming) {
             val down = event.action == KeyEvent.ACTION_DOWN
@@ -467,13 +469,26 @@ class MainActivity : Activity() {
     private fun isRealPad(dev: InputDevice): Boolean {
         if (dev.isVirtual) return false
         val n = (dev.name ?: "").lowercase()
-        if ("touchpad" in n || "motion" in n || "sensor" in n || "mouse" in n || "keyboard" in n) return false
+        if ("touchpad" in n || "motion" in n || "sensor" in n) return false
         return (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || hasJoystick(dev)
     }
 
+    // Conta no Registro do PC, uma vez por aparelho, como ele foi entendido (ajuda a caçar controle esquisito).
+    private val contados = HashSet<Int>()
+    private fun contar(dev: InputDevice, comoPad: Boolean) {
+        if (!contados.add(dev.id)) return
+        val src = "0x" + Integer.toHexString(dev.sources)
+        val msg = "aparelho \"${dev.name}\" (fontes $src) " + if (comoPad) "= controle de jogo" else "= controle remoto (mouse)"
+        sendCtl(JSONObject().put("t", "log").put("m", msg).toString())
+    }
+
     private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
-        if (!isRealPad(dev)) return false
+        if (dev.isVirtual) return false
+        val n = (dev.name ?: "").lowercase()
+        if ("touchpad" in n || "motion" in n || "sensor" in n) return false
+        // Botão de controle de videogame (A, B, X, Y, L1, Start...) é sempre controle, venha de onde vier.
         if (KeyEvent.isGamepadButton(e.keyCode)) return true
+        if (!isRealPad(dev)) return false
         // Setinhas e "voltar" só contam como controle se vierem de algo com analógico (não do controle remoto).
         if (!hasJoystick(dev)) return false
         return when (e.keyCode) {
