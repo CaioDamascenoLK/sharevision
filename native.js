@@ -192,13 +192,16 @@ class NativeStream extends EventEmitter {
 
   async start(opts) {
     this.stop();
-    this.gen = (this.gen || 0) + 1;
+    const generation = this.gen;
     this.active = true;
     this.opts = opts;
     this.br = opts.q.br;
     try {
-      this.exe = opts.ffmpeg || await ensureFfmpeg(this.userData, p => this.emit('state', { s: 'ffmpeg', etapa: p.s, p: p.p, mb: p.mb }));
+      const exe = opts.ffmpeg || await ensureFfmpeg(this.userData, p => this.emit('state', { s: 'ffmpeg', etapa: p.s, p: p.p, mb: p.mb }));
+      if (this.gen !== generation) return;
+      this.exe = exe;
     } catch (e) {
+      if (this.gen !== generation) return;
       this.emit('state', { s: 'erro', m: e.message });
       this.active = false;
       return;
