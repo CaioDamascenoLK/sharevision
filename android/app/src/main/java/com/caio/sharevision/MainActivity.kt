@@ -85,6 +85,7 @@ class MainActivity : Activity() {
     private class Pad {
         var btn = 0; var hat = 0; var lx = 0; var ly = 0; var rx = 0; var ry = 0
         var lt = 0; var rt = 0; var ltDig = false; var rtDig = false; var dirty = false
+        var loggedButton = false; var loggedAxes = false
     }
     private val pads = Array(4) { Pad() }
     private var flushPosted = false
@@ -485,8 +486,8 @@ class MainActivity : Activity() {
             }
             // Tecla sem função: conta no Registro do PC (uma vez cada), pra gente saber o que o controle tem.
             if (down && event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_HOME &&
-                !KeyEvent.isGamepadButton(event.keyCode) && teclasContadas.add(event.keyCode)) {
-                sendCtl(JSONObject().put("t", "log").put("m", "tecla do controle remoto sem função: " + KeyEvent.keyCodeToString(event.keyCode)).toString())
+                teclasContadas.add(Pair(event.deviceId, event.keyCode))) {
+                logEntrada("tecla sem mapeamento de ${dev?.name ?: "dispositivo desconhecido"}: " + KeyEvent.keyCodeToString(event.keyCode))
             }
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
@@ -509,6 +510,7 @@ class MainActivity : Activity() {
             override fun onInputDeviceChanged(id: Int) {}
             override fun onInputDeviceRemoved(id: Int) {
                 contados.remove(id)
+                teclasContadas.removeAll { it.first == id }
                 val slot = slots.remove(id) ?: return
                 sendCtl("{\"t\":\"px\",\"i\":$slot}")
                 web.evaluateJavascript("SV.padOff($slot)", null)
@@ -536,18 +538,24 @@ class MainActivity : Activity() {
 
     // Conta no Registro do PC, uma vez por aparelho, como ele foi entendido (ajuda a caçar controle esquisito).
     private val contados = HashSet<Int>()
-    private val teclasContadas = HashSet<Int>()
+    private val teclasContadas = HashSet<Pair<Int, Int>>()
+
+    private fun logEntrada(msg: String) {
+        sendCtl(JSONObject().put("t", "log").put("m", msg).toString())
+    }
     private fun contar(dev: InputDevice, comoPad: Boolean) {
         if (!contados.add(dev.id)) return
         val src = "0x" + Integer.toHexString(dev.sources)
         val msg = "aparelho \"${dev.name}\" (fontes $src) " + if (comoPad) "= controle de jogo" else "= controle remoto (mouse)"
-        sendCtl(JSONObject().put("t", "log").put("m", msg).toString())
+        logEntrada(msg)
     }
 
     private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
         if (dev.isVirtual || soTouchpadOuSensor(dev)) return false
-        if (KeyEvent.isGamepadButton(e.keyCode)) return true
-        return (isPadDevice(dev) || slots.containsKey(dev.id)) && mask(e.keyCode) != 0
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_L2 || e.keyCode == KeyEvent.KEYCODE_BUTTON_R2) return true
+        return mask(e.keyCode) != 0 &&
+            (KeyEvent.isGamepadButton(e.keyCode) || e.isFromSource(InputDevice.SOURCE_GAMEPAD) ||
+                isPadDevice(dev) || slots.containsKey(dev.id))
     }
 
     private fun slotFor(dev: InputDevice): Int {
@@ -586,6 +594,7 @@ class MainActivity : Activity() {
 
     private fun padKey(e: KeyEvent, dev: InputDevice) {
         if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) return
+        if (e.repeatCount != 0) return
         val s = slotFor(dev)
         if (s < 0) return
         val p = pads[s]
@@ -598,7 +607,12 @@ class MainActivity : Activity() {
                 p.btn = if (down) p.btn or m else p.btn and m.inv()
             }
         }
-        queueFlush(s)
+        if (down && !p.loggedButton) {
+            p.loggedButton = true
+            logEntrada("controle ${s + 1}: botão recebido na TV: " + KeyEvent.keyCodeToString(e.keyCode))
+        }
+        // Botões precisam de um relatório por transição: agrupar down/up pode apagar um toque.
+        sendPad(s)
     }
 
     private fun axis(e: MotionEvent, dev: InputDevice, a: Int): Float? =
@@ -609,7 +623,7 @@ class MainActivity : Activity() {
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         val dev = e.device
-        if (streaming && dev != null && isPadDevice(dev) && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
+        if (streaming && dev != null && !dev.isVirtual && !soTouchpadOuSensor(dev) && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
             && e.action == MotionEvent.ACTION_MOVE) {
             val s = slotFor(dev)
             if (s >= 0) {
@@ -634,6 +648,11 @@ class MainActivity : Activity() {
                 val hy = axis(e, dev, MotionEvent.AXIS_HAT_Y) ?: 0f
                 p.hat = (if (hy < -0.5f) 1 else 0) or (if (hy > 0.5f) 2 else 0) or
                         (if (hx < -0.5f) 4 else 0) or (if (hx > 0.5f) 8 else 0)
+                if (!p.loggedAxes && (p.lx != 0 || p.ly != 0 || p.rx != 0 || p.ry != 0 ||
+                        p.lt != 0 || p.rt != 0 || p.hat != 0)) {
+                    p.loggedAxes = true
+                    logEntrada("controle ${s + 1}: movimento recebido na TV (${dev.name})")
+                }
                 queueFlush(s)
             }
             return true
@@ -641,21 +660,23 @@ class MainActivity : Activity() {
         return super.dispatchGenericMotionEvent(e)
     }
 
-    // Junta vários eventos que chegam no mesmo instante num envio só.
+    private fun sendPad(slot: Int) {
+        val p = pads[slot]
+        p.dirty = false
+        val lt = if (p.ltDig) 255 else p.lt
+        val rt = if (p.rtDig) 255 else p.rt
+        sendCtl("{\"t\":\"p\",\"v\":[$slot,${p.btn or p.hat},${p.lx},${p.ly},${p.rx},${p.ry},$lt,$rt]}")
+    }
+
+    // Agrupa apenas o movimento dos eixos. Botões são enviados em cada transição.
     private fun queueFlush(s: Int) {
         pads[s].dirty = true
         if (flushPosted) return
         flushPosted = true
         main.post {
             flushPosted = false
-            for (i in 0..3) {
-                val p = pads[i]
-                if (!p.dirty) continue
-                p.dirty = false
-                val lt = if (p.ltDig) 255 else p.lt
-                val rt = if (p.rtDig) 255 else p.rt
-                // Direto pro PC pela conexão de controle: sem passar pela página.
-                sendCtl("{\"t\":\"p\",\"v\":[$i,${p.btn or p.hat},${p.lx},${p.ly},${p.rx},${p.ry},$lt,$rt]}")
+            for (i in pads.indices) {
+                if (pads[i].dirty) sendPad(i)
             }
         }
     }

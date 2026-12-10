@@ -434,14 +434,16 @@ function startHelper() {
   const h = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp, '-Dll', dll], { windowsHide: true });
   helper = h;
   let buf = '';
+  h.stdout.setEncoding('utf8');
   h.stdout.on('data', d => {
-    buf += d.toString();
+    buf += d;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       if (helperQ && /^(OUT |OEND|VDD |VOK|VERR)/.test(l)) { helperQ.linhas.push(l); if (helperQ.fim.test(l)) helperQ.done(); continue; }
       if (l.startsWith('READY ')) { helperStatus = l.slice(6); pushHelper(); desligarTelaVirtualEsquecida(); }
       else if (l.startsWith('PAD+ ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' ligado no Windows');
+      else if (l.startsWith('PADINPUT ')) mainLog('controle virtual ' + (+l.slice(9) + 1) + ': primeiro comando enviado ao Windows');
       else if (l.startsWith('PAD- ')) mainLog('controle virtual ' + (+l.slice(5) + 1) + ' desligado no Windows');
       else if (l.startsWith('ERR ')) mainLog('ajudante: ' + l.slice(4));
       else if (l.startsWith('R ')) {
