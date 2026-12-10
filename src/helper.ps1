@@ -17,6 +17,8 @@
 # Respostas: "READY <status do controle>", "R i grande pequeno" (vibração pedida pelo jogo), "ERR ...".
 param([string]$Dll = '', [switch]$Check, [switch]$Telas)
 
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+
 $src = @'
 using System;
 using System.Runtime.InteropServices;
@@ -231,6 +233,8 @@ public static class SvHelper {
 #if VIGEM
     static ViGEmClient client;
     static IXbox360Controller[] pads = new IXbox360Controller[4];
+    static readonly bool[] reportedInput = new bool[4];
+    static readonly DateTime[] retryPadAfter = new DateTime[4];
     static Xbox360Button[] btns;
     static readonly int[] masks = { 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080, 0x0100, 0x0200, 0x0400, 0x1000, 0x2000, 0x4000, 0x8000 };
 
@@ -252,33 +256,65 @@ public static class SvHelper {
     static void Pad(string[] p) {
         int i = int.Parse(p[1]);
         if (client == null || i < 0 || i > 3) return;
-        IXbox360Controller c = pads[i];
-        if (c == null) {
-            c = client.CreateXbox360Controller();
-            c.AutoSubmitReport = false;
-            int slot = i;
-            c.FeedbackReceived += delegate (object s, Xbox360FeedbackReceivedEventArgs e) {
-                Say("R " + slot + " " + e.LargeMotor + " " + e.SmallMotor);
-            };
-            c.Connect();
-            pads[i] = c;
-            Say("PAD+ " + i);
-        }
+        if (DateTime.UtcNow < retryPadAfter[i]) return;
         int b = int.Parse(p[2]);
-        for (int k = 0; k < btns.Length; k++) c.SetButtonState(btns[k], (b & masks[k]) != 0);
-        c.SetAxisValue(Xbox360Axis.LeftThumbX, short.Parse(p[3]));
-        c.SetAxisValue(Xbox360Axis.LeftThumbY, short.Parse(p[4]));
-        c.SetAxisValue(Xbox360Axis.RightThumbX, short.Parse(p[5]));
-        c.SetAxisValue(Xbox360Axis.RightThumbY, short.Parse(p[6]));
-        c.SetSliderValue(Xbox360Slider.LeftTrigger, byte.Parse(p[7]));
-        c.SetSliderValue(Xbox360Slider.RightTrigger, byte.Parse(p[8]));
-        c.SubmitReport();
+        short lx = short.Parse(p[3]), ly = short.Parse(p[4]), rx = short.Parse(p[5]), ry = short.Parse(p[6]);
+        byte lt = byte.Parse(p[7]), rt = byte.Parse(p[8]);
+        bool hasInput = b != 0 || lx != 0 || ly != 0 || rx != 0 || ry != 0 || lt != 0 || rt != 0;
+        IXbox360Controller c = pads[i];
+        string etapa = "enviar comando";
+        try {
+            if (c == null) {
+                if (!hasInput) return;
+                etapa = "conectar controle virtual";
+                c = client.CreateXbox360Controller();
+                c.AutoSubmitReport = false;
+                int slot = i;
+                c.FeedbackReceived += delegate (object s, Xbox360FeedbackReceivedEventArgs e) {
+                    Say("R " + slot + " " + e.LargeMotor + " " + e.SmallMotor);
+                };
+                c.Connect();
+                pads[i] = c;
+                Say("PAD+ " + i);
+                etapa = "enviar comando";
+            }
+            for (int k = 0; k < btns.Length; k++) c.SetButtonState(btns[k], (b & masks[k]) != 0);
+            c.SetAxisValue(Xbox360Axis.LeftThumbX, lx);
+            c.SetAxisValue(Xbox360Axis.LeftThumbY, ly);
+            c.SetAxisValue(Xbox360Axis.RightThumbX, rx);
+            c.SetAxisValue(Xbox360Axis.RightThumbY, ry);
+            c.SetSliderValue(Xbox360Slider.LeftTrigger, lt);
+            c.SetSliderValue(Xbox360Slider.RightTrigger, rt);
+            c.SubmitReport();
+            if (!reportedInput[i] && hasInput) {
+                reportedInput[i] = true;
+                Say("PADINPUT " + i);
+            }
+        } catch (Exception e) {
+            Say("ERR controle virtual " + (i + 1) + " ao " + etapa + ": " + e.GetType().Name + " 0x" + e.HResult.ToString("X8") + " (" + e.Message + ")");
+            bool estavaLigado = pads[i] != null;
+            ReleasePad(c);
+            pads[i] = null;
+            reportedInput[i] = false;
+            retryPadAfter[i] = DateTime.UtcNow.AddSeconds(1);
+            if (estavaLigado) Say("PAD- " + i);
+        }
+    }
+
+    static void ReleasePad(IXbox360Controller c) {
+        if (c == null) return;
+        try { c.Disconnect(); } catch { }
+        IDisposable handle = c as IDisposable;
+        if (handle != null) handle.Dispose();
     }
 
     static void PadOff(int i) {
-        if (i < 0 || i > 3 || pads[i] == null) return;
-        try { pads[i].Disconnect(); } catch { }
+        if (i < 0 || i > 3) return;
+        retryPadAfter[i] = DateTime.MinValue;
+        if (pads[i] == null) return;
+        ReleasePad(pads[i]);
         pads[i] = null;
+        reportedInput[i] = false;
         Say("PAD- " + i);
     }
 #else
