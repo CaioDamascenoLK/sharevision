@@ -458,7 +458,7 @@ class MainActivity : Activity() {
             padKey(event, dev)
             return true
         }
-        if (streaming && dev != null && !dev.isVirtual && event.action == KeyEvent.ACTION_DOWN) contar(dev, false)
+        if (streaming && dev != null && !dev.isVirtual && event.action == KeyEvent.ACTION_DOWN) contar(dev, isPadDevice(dev))
         // Controle remoto da TV durante a transmissão: mouse do PC.
         if (streaming) {
             val down = event.action == KeyEvent.ACTION_DOWN
@@ -508,6 +508,7 @@ class MainActivity : Activity() {
             override fun onInputDeviceAdded(id: Int) {}
             override fun onInputDeviceChanged(id: Int) {}
             override fun onInputDeviceRemoved(id: Int) {
+                contados.remove(id)
                 val slot = slots.remove(id) ?: return
                 sendCtl("{\"t\":\"px\",\"i\":$slot}")
                 web.evaluateJavascript("SV.padOff($slot)", null)
@@ -518,18 +519,19 @@ class MainActivity : Activity() {
     private fun hasJoystick(dev: InputDevice) =
         (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
-    // Controle de PlayStation aparece pro Android como 3 aparelhos: o controle, o touchpad e os
-    // sensores de movimento. Só o primeiro é o controle de verdade.
-    // Só touchpad/sensor que NÃO tem analógico fica de fora (o controle paralelo de PS junta tudo
-    // num aparelho só chamado "Wireless Controller Touchpad", com analógico e tudo).
-    private fun soTouchpad(dev: InputDevice): Boolean {
-        val n = (dev.name ?: "").lowercase()
-        return ("touchpad" in n || "motion" in n || "sensor" in n) && !hasJoystick(dev)
+    private fun controleTouchpad(dev: InputDevice) =
+        dev.name.equals("Wireless Controller Touchpad", ignoreCase = true)
+
+    private fun soTouchpadOuSensor(dev: InputDevice): Boolean {
+        val name = dev.name.lowercase()
+        return !controleTouchpad(dev) && !hasJoystick(dev) &&
+            ("touchpad" in name || "motion" in name || "sensor" in name)
     }
 
-    private fun isRealPad(dev: InputDevice): Boolean {
-        if (dev.isVirtual || soTouchpad(dev)) return false
-        return (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || hasJoystick(dev)
+    private fun isPadDevice(dev: InputDevice): Boolean {
+        if (dev.isVirtual || soTouchpadOuSensor(dev)) return false
+        return controleTouchpad(dev) || hasJoystick(dev) ||
+            (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
     }
 
     // Conta no Registro do PC, uma vez por aparelho, como ele foi entendido (ajuda a caçar controle esquisito).
@@ -543,17 +545,9 @@ class MainActivity : Activity() {
     }
 
     private fun isPadKey(e: KeyEvent, dev: InputDevice): Boolean {
-        if (dev.isVirtual || soTouchpad(dev)) return false
-        // Botão de controle de videogame (A, B, X, Y, L1, Start...) é sempre controle, venha de onde vier.
+        if (dev.isVirtual || soTouchpadOuSensor(dev)) return false
         if (KeyEvent.isGamepadButton(e.keyCode)) return true
-        if (!isRealPad(dev)) return false
-        // Setinhas e "voltar" só contam como controle se vierem de algo com analógico (não do controle remoto).
-        if (!hasJoystick(dev)) return false
-        return when (e.keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BACK -> true
-            else -> false
-        }
+        return (isPadDevice(dev) || slots.containsKey(dev.id)) && mask(e.keyCode) != 0
     }
 
     private fun slotFor(dev: InputDevice): Int {
@@ -562,6 +556,7 @@ class MainActivity : Activity() {
         val free = (0..3).firstOrNull { it !in used } ?: return -1
         slots[dev.id] = free
         pads[free] = Pad()
+        vibrando[free] = false
         val name = dev.name ?: "Controle"
         sendCtl(JSONObject().put("t", "padname").put("i", free).put("name", name).toString())
         web.evaluateJavascript("SV.padConnected($free," + JSONObject.quote(name) + ")", null)
@@ -581,7 +576,8 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BUTTON_L1 -> 0x0100
         KeyEvent.KEYCODE_BUTTON_R1 -> 0x0200
         KeyEvent.KEYCODE_BUTTON_MODE -> 0x0400
-        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> 0x1000
+        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x1000
         KeyEvent.KEYCODE_BUTTON_B -> 0x2000
         KeyEvent.KEYCODE_BUTTON_X -> 0x4000
         KeyEvent.KEYCODE_BUTTON_Y -> 0x8000
@@ -613,7 +609,7 @@ class MainActivity : Activity() {
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         val dev = e.device
-        if (streaming && dev != null && isRealPad(dev) && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
+        if (streaming && dev != null && isPadDevice(dev) && e.isFromSource(InputDevice.SOURCE_JOYSTICK)
             && e.action == MotionEvent.ACTION_MOVE) {
             val s = slotFor(dev)
             if (s >= 0) {
