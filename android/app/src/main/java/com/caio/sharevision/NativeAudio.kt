@@ -26,10 +26,10 @@ class NativeAudio(private val act: MainActivity) {
         const val PORT = 47814
         const val RATE = 48000
         const val BYTES_PER_FRAME = 4 // 2 canais x 16 bits
-        const val MAX_ATRASO_MS = 150 // além do buffer da TV: passou disso, dá UM pulo pra alcançar
-        const val ALVO_MS = 40 // depois do pulo, fica com essa folga
-        const val COLCHAO_MS = 60 // reserva inicial que junta antes de tocar
-        const val COLCHAO_MAX_MS = 240 // cresce até aqui se continuar faltando som (limitado ao buffer da TV)
+        const val MAX_EXCESSO_MS = 60 // atraso tolerado acima da reserva atual
+        const val FOLGA_MS = 10 // folga depois de descartar o atraso acumulado
+        const val COLCHAO_MS = 40
+        const val COLCHAO_MAX_MS = 120
     }
 
     @Volatile private var running = false
@@ -96,16 +96,14 @@ class NativeAudio(private val act: MainActivity) {
             val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
             t = track()
             var written = 0L // quadros de som escritos no AudioTrack
-            // O buffer do próprio AudioTrack é o mínimo que a TV aceita (nessa TV, 144 ms): ele não conta
-            // como atraso. Se o que está esperando passar dele + 150 ms, dá UM pulo de volta pra +40 ms.
+            // A capacidade do AudioTrack inclui a reserva. Ela não deve virar um orçamento extra
+            // de atraso quando o Wi-Fi ou o relógio do PC enche a fila.
             val bufFrames = t.bufferSizeInFrames
-            val maxFrames = bufFrames + RATE * MAX_ATRASO_MS / 1000
-            val alvoFrames = bufFrames + RATE * ALVO_MS / 1000
-            // Colchão: só toca com uma reserva de 60 ms. Sem isso, cada variaçãozinha do Wi-Fi vira um
-            // buraco no som (a TV tocava cada pedaço no instante em que chegava).
-            var colchao = RATE * COLCHAO_MS / 1000
-            val colchaoMax = minOf(RATE * COLCHAO_MAX_MS / 1000, maxOf(RATE * COLCHAO_MS / 1000, t.bufferSizeInFrames - RATE * 10 / 1000))
+            val colchaoInicial = minOf(bufFrames, RATE * COLCHAO_MS / 1000)
+            val colchaoMax = minOf(bufFrames, RATE * COLCHAO_MAX_MS / 1000)
+            var colchao = colchaoInicial
             var tocando = false
+            var cabecaAoIniciar = 0L
             var pulando = false
             var pulos = 0
             var reservas = 0
@@ -115,19 +113,24 @@ class NativeAudio(private val act: MainActivity) {
             var enxugando = false // descartando um pouquinho pra voltar a ter pouco atraso
             var enxugos = 0
             var ultimoAviso = System.currentTimeMillis()
-            act.toJs("SV.log(" + JSONObject.quote("som nativo: conectado (buffer da TV ${bufFrames * 1000 / RATE} ms + reserva $COLCHAO_MS ms)") + ")")
+            act.toJs("SV.log(" + JSONObject.quote("som nativo: conectado (buffer da TV ${bufFrames * 1000 / RATE} ms, reserva inicial ${colchaoInicial * 1000 / RATE} ms)") + ")")
             while (running && conn === s) {
                 val len = inp.readInt()
                 inp.readUnsignedByte()
-                if (len < 0 || len > 1 shl 20) throw IllegalStateException("pedaço de som inválido ($len)")
+                if (len <= 0 || len > 1 shl 20 || len % BYTES_PER_FRAME != 0) throw IllegalStateException("pedaço de som inválido ($len)")
                 val data = ByteArray(len)
                 inp.readFully(data)
-                val naFila = (written - (t.playbackHeadPosition.toLong() and 0xffffffffL)) + inp.available() / BYTES_PER_FRAME
-                if (tocando && enxugando) {
-                    if (naFila > colchao + RATE * 15 / 1000) continue
+                val cabeca = t.playbackHeadPosition.toLong() and 0xffffffffL
+                val filaTrack = written - cabeca
+                val avancou = tocando && cabeca != cabecaAoIniciar
+                val naFila = filaTrack + (inp.available() + len) / BYTES_PER_FRAME
+                val alvoFrames = colchao + RATE * FOLGA_MS / 1000
+                val maxFrames = colchao + RATE * MAX_EXCESSO_MS / 1000
+                if (avancou && enxugando) {
+                    if (naFila > alvoFrames) continue
                     enxugando = false; enxugos++
                 }
-                if (tocando) {
+                if (avancou) {
                     if (naFila > maxFrames) pulando = true
                     if (pulando) {
                         if (naFila > alvoFrames) continue // descarta até chegar na folga certa
@@ -135,20 +138,30 @@ class NativeAudio(private val act: MainActivity) {
                         pulos++
                     }
                 }
-                t.write(data, 0, len)
-                written += len / BYTES_PER_FRAME
-                val fila = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
-                if (!tocando && fila >= colchao) { t.play(); tocando = true }
+                // Inicia antes de uma escrita que pode encher o buffer e bloquear enquanto pausado.
+                if (!tocando && filaTrack + len / BYTES_PER_FRAME >= colchao) {
+                    if (Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(colchao)
+                    cabecaAoIniciar = cabeca
+                    t.play()
+                    tocando = true
+                }
+                var offset = 0
+                while (offset < len && running && conn === s) {
+                    val n = t.write(data, offset, len - offset)
+                    check(n > 0 && n % BYTES_PER_FRAME == 0) { "AudioTrack.write retornou $n bytes" }
+                    offset += n
+                    written += n / BYTES_PER_FRAME
+                }
                 // Faltou som: pausa, junta a reserva de novo e volta (um respiro em vez de picotar sem parar).
                 if (tocando && Build.VERSION.SDK_INT >= 24) {
                     val f = t.underrunCount
-                    // Faltou: a reserva era pouca pra esse Wi-Fi. Cresce 20 ms (até 240) e junta de novo.
+                    // Aumenta a reserva em 20 ms, até o limite definido acima.
                     if (f > faltas) { faltas = f; t.pause(); tocando = false; reservas++; colchao = minOf(colchaoMax, colchao + RATE * 20 / 1000); ultimaFalta = System.currentTimeMillis() }
                 }
                 // Ficou 15 s sem faltar som: a reserva grande não é mais necessária (ex.: o PC saiu do modo
                 // econômico). Diminui 20 ms e joga fora o excesso, pra o som não ficar atrasado pra sempre.
-                if (tocando && colchao > RATE * COLCHAO_MS / 1000 && System.currentTimeMillis() - ultimaFalta > 15000) {
-                    colchao = maxOf(RATE * COLCHAO_MS / 1000, colchao - RATE * 20 / 1000)
+                if (tocando && colchao > colchaoInicial && System.currentTimeMillis() - ultimaFalta > 15000) {
+                    colchao = maxOf(colchaoInicial, colchao - RATE * 20 / 1000)
                     ultimaFalta = System.currentTimeMillis(); enxugando = true
                 }
                 val agora = System.currentTimeMillis()
