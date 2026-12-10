@@ -27,7 +27,7 @@ const UPD_PC = {
 };
 let tvs = [];
 let sources = [], selSrc = null;
-// cast = { tv, phase: 'conectando'|'ao-vivo'|'reconectando', userStop, linked }
+// A sessão mantém a conexão de controle enquanto a TV está pausada.
 let cast = null;
 let retryTimer = null;
 let helperInfo = { status: 'iniciando', installer: false }, tvPads = {}, recheckTimer = null;
@@ -44,6 +44,7 @@ function setStatus() {
   s.className = 'pill';
   let txt;
   if (cast && cast.phase === 'ao-vivo') { s.classList.add('live'); txt = 'Transmitindo pra ' + cast.tv.name; }
+  else if (cast && cast.phase === 'pausada') { s.classList.add('warn'); txt = 'Pausada na TV · ' + cast.tv.name; }
   else if (cast && cast.phase === 'reconectando') { s.classList.add('warn'); txt = 'Reconectando com ' + cast.tv.name + '…'; }
   else if (cast) { s.classList.add('warn'); txt = 'Conectando com ' + cast.tv.name + '…'; }
   else if (tvs.length) { s.classList.add('ok'); txt = tvs.length === 1 ? '1 TV encontrada' : tvs.length + ' TVs encontradas'; }
@@ -79,7 +80,7 @@ function renderTvs() {
       }
     }
     const b = el('button', on ? 'danger' : 'primary', on ? 'Parar' : 'Transmitir');
-    b.onclick = () => on ? stopCast(true) : castTo(tv);
+    b.onclick = () => on ? stopCast() : castTo(tv);
     d.appendChild(b);
     box.appendChild(d);
   }
@@ -120,15 +121,16 @@ async function chooseSource(id) {
   if (id === selSrc) return;
   selSrc = id;
   renderSources();
-  if (cast && cast.phase !== 'conectando') ligarNativo();
+  if (cast?.phase === 'ao-vivo') ligarNativo().catch(erroVideo);
 }
 
 // ---------- som ----------
 // O som do Windows chega pelo getDisplayMedia ("só na TV" deixa o PC mudo), passa por um
 // AudioWorklet que corta em pedaços de 10 ms de PCM cru, e vai pra TV por uma conexão própria.
-let audioCtx = null, audioStream = null;
+let audioCtx = null, audioStream = null, audioRequest = 0;
 async function ligarSom() {
   desligarSom();
+  const request = audioRequest;
   if (cfg.audio === 'off' || platform !== 'win32') return;
   try {
     await sv.pick({ id: selSrc, audio: cfg.audio });
@@ -136,11 +138,13 @@ async function ligarSom() {
       video: { frameRate: 1, width: 64, height: 64 },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000 },
     });
+    if (request !== audioRequest) { st.getTracks().forEach(t => t.stop()); return; }
     st.getVideoTracks().forEach(t => t.stop()); // a imagem vai pelo FFmpeg
     if (!st.getAudioTracks().length) { registro('som: o Windows não entregou o áudio'); return; }
     audioStream = st;
     audioCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     await audioCtx.audioWorklet.addModule('audio-worklet.js');
+    if (request !== audioRequest) return;
     const src = audioCtx.createMediaStreamSource(st);
     const node = new AudioWorkletNode(audioCtx, 'sv-pcm', { channelCount: 2, channelCountMode: 'explicit' });
     node.port.onmessage = e => sv.audio(e.data);
@@ -154,6 +158,7 @@ async function ligarSom() {
   } catch (e) { registro('som: ' + e.message); }
 }
 function desligarSom() {
+  ++audioRequest;
   if (audioStream) { audioStream.getTracks().forEach(t => t.stop()); audioStream = null; }
   if (audioCtx) { try { audioCtx.close(); } catch { } audioCtx = null; }
 }
@@ -170,62 +175,88 @@ function previaTexto(t) {
 // Som: PCM cru -> AudioTrack de baixa latência na TV. Controle e mouse: conexão de controle.
 async function ligarNativo() {
   const c = cast;
-  if (!c) return;
-  try {
-    const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality, modo: cfg.modo || 'espelhar' });
-    if (r) registro((r.modo === 'estender' ? 'segundo monitor' : 'tela ' + (r.idx + 1)) + ' (' + r.screenH + 'p, placa ' + r.adapter + ', saída ' + r.idx + '), qualidade ' + cfg.quality);
-  } catch (e) { registro('vídeo: ' + e.message); toast(e.message); }
+  if (!c || !c.linked || c.phase === 'pausada') return;
+  const r = await sv.nativeStart({ sourceId: selSrc, quality: cfg.quality, modo: cfg.modo || 'espelhar' });
+  if (r && cast === c && c.phase !== 'pausada') registro((r.modo === 'estender' ? 'segundo monitor' : 'tela ' + (r.idx + 1)) + ' (' + r.screenH + 'p, placa ' + r.adapter + ', saída ' + r.idx + '), qualidade ' + cfg.quality);
+}
+
+function erroVideo(e) {
+  registro('vídeo: ' + e.message);
+  toast(e.message);
 }
 
 async function castTo(tv) {
-  if (cast) await stopCast(true);
+  if (cast) await stopCast();
   tv = tvs.find(t => t.id === tv.id) || tv; // dados mais novos da TV (versão, tamanho)
   if (platform !== 'win32') { toast('O ShareVision transmite só a partir do Windows.'); return; }
   if (maisNova('0.4.0', tv.ver)) { toast('Atualize o app desta TV primeiro (botão "Atualizar a TV" no card dela).'); return; }
   if (!selSrc && (cfg.modo || 'espelhar') === 'espelhar') { toast('Escolha uma tela primeiro.'); return; }
-  cast = { tv, phase: 'conectando', userStop: false, linked: false };
+  const c = cast = { tv, phase: 'conectando', linked: false, connecting: false };
   registro('transmitindo pra ' + tv.name + ' (' + tv.ip + ')');
   renderTvs();
   previaTexto('Conectando…');
   try {
-    await conectar();
+    await conectar(c);
   } catch (e) {
+    if (cast !== c || c.phase !== 'conectando') return;
     toast(e.message || String(e));
-    await stopCast(true);
+    await stopCast();
   }
 }
 
 // Conexão de controle com a TV (comandos, controle, mouse), depois imagem e som.
-async function conectar() {
-  const c = cast;
-  if (!c.linked) {
-    await sv.connect(c.tv.id);
-    if (cast !== c) return;
-    c.linked = true;
+async function conectar(c) {
+  c.connecting = true;
+  try {
+    if (!c.linked) {
+      await sv.connect(c.tv.id);
+      if (cast !== c) return;
+      c.linked = true;
+    }
+    if (c.phase === 'pausada') return;
+    await ligarNativo();
+    if (cast === c && c.linked && c.phase !== 'pausada' && !audioCtx) ligarSom();
+  } finally {
+    c.connecting = false;
   }
-  await ligarNativo();
-  if (!audioCtx) ligarSom();
+}
+
+function agendarReconexao(c, atraso = 2500) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(async () => {
+    if (cast !== c || c.phase !== 'reconectando') return;
+    if (c.connecting) { agendarReconexao(c); return; }
+    if (!c.linked) {
+      const tv = tvs.find(t => t.id === c.tv.id);
+      if (!tv) { agendarReconexao(c); return; }
+      c.tv = tv;
+    }
+    try {
+      await conectar(c);
+    } catch (e) {
+      if (cast !== c || c.phase !== 'reconectando') return;
+      registro('reconectar: ' + e.message);
+      agendarReconexao(c);
+    }
+  }, atraso);
+}
+
+function pausarMidia() {
+  desligarSom();
+  sv.input({ t: 'off' });
+  sv.nativeStop().catch(erroVideo);
+  sv.casting({ on: false });
 }
 
 function perdeu() {
-  if (!cast || cast.userStop || cast.phase === 'reconectando') return;
-  if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(true); return; }
-  sv.input({ t: 'off' });
-  sv.nativeStop();
-  cast.phase = 'reconectando';
-  cast.linked = false;
+  const c = cast;
+  if (!c) return;
+  c.linked = false;
+  if (!cfg.autoReconnect) { toast('A conexão com a TV caiu.'); stopCast(); return; }
+  c.phase = 'reconectando';
+  pausarMidia();
   renderTvs();
-  clearTimeout(retryTimer);
-  const tentar = async () => {
-    if (!cast || cast.phase !== 'reconectando') return;
-    const tv = tvs.find(t => t.id === cast.tv.id);
-    if (tv) {
-      cast.tv = tv;
-      try { await conectar(); return; } catch (e) { registro('reconectar: ' + e.message); if (cast) cast.linked = false; }
-    }
-    retryTimer = setTimeout(tentar, 2500);
-  };
-  retryTimer = setTimeout(tentar, 1200);
+  agendarReconexao(c, 1200);
 }
 
 const LOGS = [];
@@ -237,15 +268,13 @@ function registro(m) {
   if (box) { box.textContent = LOGS.join('\n'); box.scrollTop = box.scrollHeight; }
 }
 
-async function stopCast(byUser) {
+async function stopCast() {
   clearTimeout(retryTimer);
   if (!cast) return;
-  const c = cast;
-  c.userStop = !!byUser;
   cast = null;
   registro('transmissão parada');
   desligarSom();
-  sv.nativeStop();
+  sv.nativeStop().catch(erroVideo);
   sv.sigClose();
   sv.casting({ on: false });
   sv.input({ t: 'off' });
@@ -256,9 +285,9 @@ async function stopCast(byUser) {
 }
 
 async function reiniciarPeer() {
-  if (!cast || cast.phase === 'conectando') return;
+  if (cast?.phase !== 'ao-vivo') return;
   registro('nova qualidade: ' + cfg.quality);
-  ligarNativo();
+  ligarNativo().catch(erroVideo);
 }
 
 // ---------- estatísticas ----------
@@ -300,7 +329,7 @@ function renderAudio() {
     b.classList.toggle('on', b.dataset.v === cfg.audio);
     b.onclick = async () => {
       cfg = await sv.setCfg({ audio: b.dataset.v }); renderAudio();
-      if (cast) ligarSom();
+      if (cast?.linked && cast.phase !== 'pausada') ligarSom();
     };
   });
   $('#audioDesc').textContent = platform === 'win32' ? AUDIO_DESC[cfg.audio] : 'O som do PC só pode ser capturado no Windows.';
@@ -329,7 +358,7 @@ function renderModo() {
     b.onclick = async () => {
       if (b.dataset.v === m) return;
       cfg = await sv.setCfg({ modo: b.dataset.v }); renderModo();
-      if (cast && cast.phase !== 'conectando') ligarNativo();
+      if (cast?.phase === 'ao-vivo') ligarNativo().catch(erroVideo);
     };
   });
   $('#sources').classList.toggle('hidden', m !== 'espelhar');
@@ -444,7 +473,7 @@ function renderPads() {
     renderTvs();
     toast('Procurando a TV em ' + ip + '…');
   };
-  $('#stop').onclick = () => stopCast(true);
+  $('#stop').onclick = () => stopCast();
 
   sv.onTvs(list => {
     // TV que voltou com a versão nova: limpa o aviso de atualização.
@@ -454,14 +483,28 @@ function renderPads() {
   sv.onTvUpdate(u => { tvUpd[u.id] = u; renderTvs(); if (u.s === 'em-dia') setTimeout(() => { delete tvUpd[u.id]; renderTvs(); }, 5000); });
   sv.onSig(m => {
     if (!cast) return;
-    if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(true); return; }
+    if (m.t === 'pause') {
+      clearTimeout(retryTimer);
+      cast.phase = 'pausada';
+      pausarMidia();
+      previaTexto('Aguardando o ShareVision voltar na TV…');
+      renderTvs();
+      return;
+    }
+    if (m.t === 'resume' && cast.phase === 'pausada') {
+      cast.phase = 'reconectando';
+      renderTvs();
+      agendarReconexao(cast, 0);
+      return;
+    }
+    if (m.t === 'stop') { toast(cast.tv.name + ' parou a transmissão.'); stopCast(); return; }
 
     if (m.t === 'padname') { tvPads[m.i] = m.name; renderPads(); registro('controle ' + (m.i + 1) + ': ' + m.name); return; }
     if (m.t === 'px') { if (tvPads[m.i]) tvPads[m.i] = tvPads[m.i].replace(/ \(desligado\)$/, '') + ' (desligado)'; renderPads(); return; }
     if (m.t === 'log') registro('TV: ' + m.m);
   });
-  sv.onSigClosed(() => { if (cast) cast.linked = false; registro('a TV fechou a conexão'); if (cast && !cast.userStop) perdeu(); });
-  sv.onStopRequest(() => stopCast(true));
+  sv.onSigClosed(() => { registro('a conexão com a TV foi encerrada'); perdeu(); });
+  sv.onStopRequest(() => stopCast());
   sv.onUpdate(renderUpdate);
   sv.onMainLog(m => registro(m));
   sv.onPrep(renderPrep);
@@ -474,7 +517,7 @@ function renderPads() {
   sv.onLink(l => {
     const tv = tvs.find(t => t.id === l.tvId);
     registro('link: ' + l.acao + (tv ? ' (' + tv.name + ')' : ''));
-    if (l.acao === 'parar' || (l.acao === 'alternar' && cast)) { if (cast) stopCast(true); return; }
+    if (l.acao === 'parar' || (l.acao === 'alternar' && cast)) { if (cast) stopCast(); return; }
     if (!tv) { toast(l.tvNome ? 'Não achei a TV "' + l.tvNome + '" na rede.' : 'Nenhuma TV encontrada pra transmitir.'); return; }
     if (cast && cast.tv.id === tv.id) return;
     castTo(tv);
@@ -490,12 +533,15 @@ function renderPads() {
           ? 'Baixando o motor de vídeo (FFmpeg, ~' + (ev.mb || 100) + ' MB, só desta vez)… ' + (ev.p || 0) + '%'
           : ev.etapa === 'extraindo' ? 'Instalando o FFmpeg…' : 'Preparando o motor de vídeo…';
       }
-      if (ev.s === 'ao-vivo') {
+      if (ev.s === 'ao-vivo' && cast.linked && cast.phase !== 'pausada') {
         previaTexto('A imagem vai direto da placa de vídeo pra TV.');
         cast.phase = 'ao-vivo'; sv.casting({ on: true, label: cast.tv.name }); renderTvs();
         registro('no ar: ' + ev.enc);
       }
-      if (ev.s === 'erro') { registro('vídeo: ' + ev.m); toast(ev.m); }
+      if (ev.s === 'erro' && cast.linked && cast.phase !== 'pausada') {
+        erroVideo(new Error(ev.m));
+        if (cast.phase === 'reconectando') agendarReconexao(cast);
+      }
     }
   });
   sv.onHelper(h => { helperInfo = h; renderHelper(); });

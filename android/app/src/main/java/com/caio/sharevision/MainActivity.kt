@@ -76,6 +76,8 @@ class MainActivity : Activity() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var pageReady = false
+    private var inForeground = false
+    private var pauseResumeClient: Socket? = null
 
     // ---- controles (gamepads) pareados na TV ----
     @Volatile private var streaming = false
@@ -209,7 +211,12 @@ class MainActivity : Activity() {
     // Manda uma linha JSON pro PC pela conexão de controle (a mesma da sinalização).
     fun sendCtl(msg: String) {
         val s = client ?: return
+        sendCtl(s, msg)
+    }
+
+    private fun sendCtl(s: Socket, msg: String) {
         writer.execute {
+            if (client !== s) return@execute
             try {
                 val out = s.getOutputStream()
                 out.write((msg + "\n").toByteArray(Charsets.UTF_8))
@@ -391,14 +398,29 @@ class MainActivity : Activity() {
                 if (client !== s) break // outro PC assumiu
                 if (line.isBlank()) continue
                 // Algumas mensagens são resolvidas aqui mesmo, sem passar pela página (mais rápido).
-                if (line.startsWith("{\"t\":\"ping\"")) { sendCtl(line.replace("\"ping\"", "\"pong\"")); continue }
+                if (line.startsWith("{\"t\":\"ping\"")) { sendCtl(s, line.replace("\"ping\"", "\"pong\"")); continue }
                 if (line.startsWith("{\"t\":\"hello\"")) {
-                    try { JSONObject(line).optString("tvIp").takeIf { it.isNotBlank() }?.let { ipFromPc = it } } catch (_: Exception) { }
+                    try {
+                        val hello = JSONObject(line)
+                        hello.optString("tvIp").takeIf { it.isNotBlank() }?.let { ipFromPc = it }
+                        if (hello.optBoolean("pauseResume")) main.post {
+                            if (client === s) {
+                                pauseResumeClient = s
+                                if (!inForeground) sendCtl(s, "{\"t\":\"pause\"}")
+                            }
+                        }
+                    } catch (_: Exception) { }
                 }
                 if (line.startsWith("{\"t\":\"rumble\"")) {
                     try {
                         val j = JSONObject(line)
-                        main.post { vibrate(j.optInt("i"), j.optInt("l"), j.optInt("s")) }
+                        main.post {
+                            if (client === s) try {
+                                vibrate(j.optInt("i"), j.optInt("l"), j.optInt("s"))
+                            } catch (e: RuntimeException) {
+                                Log.w(TAG, "vibração do controle falhou", e)
+                            }
+                        }
                     } catch (_: Exception) { }
                     continue
                 }
@@ -663,11 +685,19 @@ class MainActivity : Activity() {
         Updater.resumed(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        inForeground = true
+        pauseResumeClient?.takeIf { it === client }?.let { sendCtl(it, "{\"t\":\"resume\"}") }
+    }
+
     override fun onStop() {
         super.onStop()
-        // Saiu do app (home, tela de permissão, instalador): para a transmissão pra não ficar som
-        // tocando escondido, mas continua aberto pra voltar rápido e pro PC ainda achar a TV.
-        if (!isChangingConfigurations) web.evaluateJavascript("SV.backgrounded()", null)
+        inForeground = false
+        if (isChangingConfigurations) return
+        val s = pauseResumeClient
+        if (s != null && s === client) sendCtl(s, "{\"t\":\"pause\"}")
+        else web.evaluateJavascript("SV.backgrounded()", null)
     }
 
     override fun onDestroy() {

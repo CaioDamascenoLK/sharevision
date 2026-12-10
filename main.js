@@ -82,7 +82,8 @@ function find() {
 function pushTvs() { send('tvs', [...tvs.values()].sort((a, b) => a.name.localeCompare(b.name))); }
 
 // ---------- sinalização (TCP com a TV) ----------
-let sock = null, sockTv = null;
+let sock = null, sockTv = null, pendingSock = null;
+let lastPong = 0;
 
 function connectTv(id) {
   return new Promise((resolve, reject) => {
@@ -90,16 +91,21 @@ function connectTv(id) {
     if (!tv) return reject(new Error('Essa TV sumiu da rede.'));
     closeSock();
     const s = net.connect({ host: tv.ip, port: tv.port });
+    pendingSock = s;
     s.setNoDelay(true);
     let buf = '', ok = false;
     const t = setTimeout(() => { if (!ok) { s.destroy(); reject(new Error('A TV não respondeu.')); } }, 4000);
     s.on('connect', () => {
+      if (pendingSock !== s) return s.destroy();
+      pendingSock = null;
       ok = true; clearTimeout(t); sock = s; sockTv = id;
+      lastPong = Date.now();
       cfg.lastTv = id; saveCfg();
-      s.write(JSON.stringify({ t: 'hello', pc: os.hostname(), ver: app.getVersion(), tvIp: tv.ip }) + '\n');
+      s.write(JSON.stringify({ t: 'hello', pc: os.hostname(), ver: app.getVersion(), tvIp: tv.ip, pauseResume: true }) + '\n');
       resolve({ name: tv.name, ip: tv.ip });
     });
     s.on('data', d => {
+      if (sock !== s) return;
       buf += d.toString('utf8');
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -110,7 +116,12 @@ function connectTv(id) {
       }
     });
     s.on('error', e => { if (!ok) { clearTimeout(t); reject(new Error('Não deu pra conectar na TV (' + e.code + ').')); } });
-    s.on('close', () => { if (sock === s) { sock = null; sockTv = null; send('sig:closed'); } });
+    s.on('close', () => {
+      clearTimeout(t);
+      if (pendingSock === s) pendingSock = null;
+      if (!ok) reject(new Error('A conexão com a TV foi encerrada.'));
+      if (sock === s) { sock = null; sockTv = null; send('sig:closed'); }
+    });
   });
 }
 
@@ -156,10 +167,19 @@ const ENTRADA = new Set(['p', 'px', 'mm', 'mb', 'wh', 'hw', 'key']);
 function fromTv(m) {
   if (ENTRADA.has(m.t)) { onInput(m); if (m.t !== 'px') return; }
   if (m.t === 'nst') { if (nativo) nativo.tvStats(m); return; }
-  if (m.t === 'pong') { if (nativo && m.ts) nativo.setRtt(Date.now() - m.ts); return; }
+  if (m.t === 'pong') { lastPong = Date.now(); if (nativo && m.ts) nativo.setRtt(lastPong - m.ts); return; }
   send('sig', m);
 }
-setInterval(() => { if (sock) { try { sock.write(JSON.stringify({ t: 'ping', ts: Date.now() }) + '\n'); } catch { } } }, 1000);
+setInterval(() => {
+  if (!sock) return;
+  const now = Date.now();
+  if (now - lastPong >= 10000) {
+    mainLog('a TV ficou 10 segundos sem responder');
+    sock.destroy();
+    return;
+  }
+  sock.write(JSON.stringify({ t: 'ping', ts: now }) + '\n');
+}, 1000);
 
 // ---------- Modo Jogo nativo ----------
 let nativo = null;
@@ -321,7 +341,17 @@ async function instalarVdd() {
   } finally { vddInstalando = false; }
 }
 
-async function startNativo(o) {
+let nativeRequest = 0;
+let nativeQueue = Promise.resolve();
+
+function queueNative(work) {
+  const result = nativeQueue.then(work);
+  nativeQueue = result.catch(() => {});
+  return result;
+}
+
+async function startNativo(o, request, control) {
+  if (request !== nativeRequest || !control || sock !== control) return;
   const tv = tvs.get(sockTv);
   if (!tv) throw new Error('sem conexão com a TV');
   const q = { ...(NQ[o.quality] || NQ.jogo) };
@@ -349,11 +379,13 @@ async function startNativo(o) {
   }
   q.h = Math.min(q.h, screenH, Math.min(tv.w || 9999, tv.h || 9999));
   const teste = process.env.SV_TEST_NATIVE ? { ffmpeg: 'ffmpeg', only: ['x264'], input: ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60'] } : {};
+  if (request !== nativeRequest || sock !== control) return;
   await getNativo().start({ ip: tv.ip, idx, adapter, q, screenH, ...teste });
   return { idx, adapter, screenH, modo: o.modo || 'espelhar' };
 }
 
 function closeSock() {
+  if (pendingSock) { pendingSock.destroy(); pendingSock = null; }
   if (!sock) return;
   const s = sock; sock = null; sockTv = null;
   try { s.end(JSON.stringify({ t: 'bye' }) + '\n'); } catch { }
@@ -555,7 +587,10 @@ ipcMain.handle('update:install', () => { quitting = true; autoUpdater.quitAndIns
 ipcMain.on('open', (e, url) => shell.openExternal(url));
 ipcMain.on('input', (e, m) => onInput(m));
 ipcMain.handle('tv:update', (e, id) => updateTv(id));
-ipcMain.handle('native:start', (e, o) => startNativo(o));
+ipcMain.handle('native:start', (e, o) => {
+  const request = ++nativeRequest, control = sock;
+  return queueNative(() => startNativo(o, request, control));
+});
 ipcMain.on('audio', (e, buf) => { if (nativo) nativo.sendAudio(Buffer.from(buf)); });
 // Canal direto da linha de áudio (não depende da janela estar aberta).
 let audioPort = null;
@@ -572,7 +607,11 @@ ipcMain.on('audio-port', e => {
   });
   p.start();
 });
-ipcMain.handle('native:stop', async () => { if (nativo) nativo.stop(); await desligarTelaVirtual(); return true; });
+ipcMain.handle('native:stop', () => {
+  ++nativeRequest;
+  if (nativo) nativo.stop();
+  return queueNative(async () => { await desligarTelaVirtual(); return true; });
+});
 ipcMain.handle('vdd:info', () => vddInfo());
 ipcMain.handle('vdd:install', () => { instalarVdd(); return true; });
 ipcMain.handle('helper', () => ({ status: helperStatus, installer: !!installerPath() }));
